@@ -1,0 +1,5 @@
+{"releases":[
+ {"id":"cd-1","date":"2019-05-03","media":[{"format":"CD","position":1,"tracks":[{"position":1,"title":"Salt in the Air","length":222000,"artist-credit":[{"name":"The Harbour Lights","joinphrase":""}]}]}]},
+ {"id":"digital-1","date":"2019-05-03","media":[{"format":"Digital Media","position":1,"tracks":[
+   {"position":1,"title":"Salt in the Air","length":222000,"artist-credit":[{"name":"The Harbour Lights","joinphrase":""}]},
+   {"position":2,"title":"Lighthouse Keeper","length":null,"recording":{"title":"Lighthouse Keeper","length":245000},"artist-credit":[{"name":"The Harbour Lights","joinphrase":" feat. "},{"name":"Mira Sen","joinphrase":""}]}]}]}]}

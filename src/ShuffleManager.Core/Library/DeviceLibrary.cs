@@ -1,0 +1,263 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using ShuffleManager.Core.Database;
+using ShuffleManager.Core.Device;
+
+namespace ShuffleManager.Core.Library
+{
+    public sealed class LibrarySong
+    {
+        public ShuffleTrack Track { get; set; }
+        public TrackInfo Info { get; set; }
+        public string LocalPath { get; set; }
+        public long Size { get; set; }
+        public bool Missing { get; set; }
+    }
+
+    /// <summary>
+    /// The songs on a connected iPod: database entries joined with tag metadata.
+    /// Tag metadata is cached on the device (iPod_Control\iTunes\ShuffleManager.cache) so opening is fast.
+    /// </summary>
+    public sealed class DeviceLibrary
+    {
+        public IpodDevice Device { get; }
+        public ShuffleDatabase Database { get; }
+        public List<LibrarySong> Songs { get; } = new List<LibrarySong>();
+        public bool Dirty { get; private set; }
+
+        private string CachePath => Path.Combine(Device.ITunesPath, "ShuffleManager.cache");
+
+        private DeviceLibrary(IpodDevice device, ShuffleDatabase db)
+        {
+            Device = device;
+            Database = db;
+        }
+
+        public static DeviceLibrary Open(IpodDevice device, DbFormat formatIfNoDatabase, IProgress<(int done, int total)> progress = null)
+        {
+            var db = device.LoadDatabase(formatIfNoDatabase);
+            var lib = new DeviceLibrary(device, db);
+            var cache = lib.ReadCache();
+            int i = 0;
+            foreach (var t in db.Tracks)
+            {
+                lib.Songs.Add(lib.MakeSong(t, cache));
+                progress?.Report((++i, db.Tracks.Count));
+            }
+            lib.WriteCache();
+            return lib;
+        }
+
+        private LibrarySong MakeSong(ShuffleTrack t, Dictionary<string, (long size, long ticks, TrackInfo info)> cache)
+        {
+            var local = t.ToLocalPath(Device.Root);
+            var song = new LibrarySong { Track = t, LocalPath = local };
+            var fi = new FileInfo(local);
+            if (!fi.Exists)
+            {
+                song.Missing = true;
+                song.Info = new TrackInfo { Title = Path.GetFileNameWithoutExtension(local) };
+                return song;
+            }
+            song.Size = fi.Length;
+            if (cache != null && cache.TryGetValue(t.IpodPath.ToLowerInvariant(), out var c) && c.size == fi.Length && c.ticks == fi.LastWriteTimeUtc.Ticks)
+                song.Info = c.info;
+            else
+                song.Info = TagService.Read(local);
+            return song;
+        }
+
+        public long TotalBytes => Songs.Sum(s => s.Size);
+
+        /// <summary>
+        /// Copies a ready-to-play file (MP3/AAC/WAV) onto the device and adds it to the database (in memory;
+        /// call <see cref="Save"/> afterwards).
+        /// </summary>
+        public LibrarySong AddFile(string preparedFile, TrackInfo info, IProgress<double> progress, CancellationToken ct)
+        {
+            var ext = Path.GetExtension(preparedFile).ToLowerInvariant();
+            if (!AudioFormats.IsDevicePlayableExtension(preparedFile)) throw new InvalidOperationException("Only MP3, AAC and WAV files can go on the shuffle. Convert first.");
+            var len = new FileInfo(preparedFile).Length;
+            if (len + 2 * 1024 * 1024 > Device.FreeBytes && Device.TotalBytes > 0)
+                throw new IOException("The iPod is full: " + Format.Size(len) + " needed, " + Format.Size(Device.FreeBytes) + " free.");
+
+            var dest = Device.AllocateMusicFile(ext);
+            try
+            {
+                CopyWithProgress(preparedFile, dest, progress, ct);
+            }
+            catch
+            {
+                try { File.Delete(dest); } catch { }
+                throw;
+            }
+            var track = new ShuffleTrack
+            {
+                IpodPath = Device.ToIpodPath(dest),
+                FileType = ShuffleTrack.FileTypeFromExtension(dest),
+                TrackNumber = (int)Math.Max(1, info.TrackNumber),
+                DiscNumber = (int)info.DiscNumber,
+            };
+            if (ext == ".m4b") { track.Bookmarkable = true; track.IncludeInShuffle = false; }
+            Database.Tracks.Add(track);
+            var song = new LibrarySong { Track = track, Info = info, LocalPath = dest, Size = new FileInfo(dest).Length };
+            Songs.Add(song);
+            Dirty = true;
+            return song;
+        }
+
+        public void Remove(IEnumerable<LibrarySong> songs)
+        {
+            foreach (var s in songs.ToList())
+            {
+                Database.Tracks.Remove(s.Track);
+                Songs.Remove(s);
+                foreach (var pl in Database.Playlists) pl.TrackPaths.RemoveAll(p => string.Equals(p, s.Track.IpodPath, StringComparison.OrdinalIgnoreCase));
+                try { if (File.Exists(s.LocalPath)) File.Delete(s.LocalPath); } catch { }
+            }
+            Dirty = true;
+        }
+
+        public void UpdateTags(LibrarySong song, TrackInfo info)
+        {
+            TagService.Write(song.LocalPath, info, writeCover: info.Cover != null);
+            song.Info = TagService.Read(song.LocalPath);
+            song.Size = new FileInfo(song.LocalPath).Length;
+            song.Track.TrackNumber = (int)Math.Max(1, info.TrackNumber);
+            song.Track.DiscNumber = (int)info.DiscNumber;
+            Dirty = true;
+        }
+
+        /// <summary>
+        /// Makes the database match the files on the device: entries whose file is gone are dropped,
+        /// audio files that aren't in the database are added. Returns (added, removed).
+        /// </summary>
+        public (int added, int removed) RebuildFromDevice()
+        {
+            var removed = Songs.Where(s => !File.Exists(s.LocalPath)).ToList();
+            foreach (var s in removed) { Database.Tracks.Remove(s.Track); Songs.Remove(s); }
+            var known = new HashSet<string>(Database.Tracks.Select(t => t.IpodPath), StringComparer.OrdinalIgnoreCase);
+            int added = 0;
+            foreach (var p in Device.ScanMusicFiles())
+            {
+                if (known.Contains(p)) continue;
+                var t = new ShuffleTrack { IpodPath = p, FileType = ShuffleTrack.FileTypeFromExtension(p) };
+                var song = MakeSong(t, null);
+                t.TrackNumber = (int)Math.Max(1, song.Info.TrackNumber);
+                Database.Tracks.Add(t);
+                Songs.Add(song);
+                added++;
+            }
+            Dirty = true;
+            return (added, removed.Count);
+        }
+
+        /// <summary>Writes iTunesSD (with backup) and the metadata cache.</summary>
+        public void Save()
+        {
+            if (Database.Format == DbFormat.Unknown) throw new InvalidOperationException("Choose the iPod shuffle generation first.");
+            var byTrack = Songs.ToDictionary(s => s.Track);
+            ShuffleDatabase.AssignGroupIds(Database.Tracks,
+                t => byTrack.TryGetValue(t, out var s) ? s.Info.DisplayAlbum : null,
+                t => byTrack.TryGetValue(t, out var s) ? s.Info.DisplayArtist : null);
+            Device.SaveDatabase(Database);
+            WriteCache();
+            Dirty = false;
+        }
+
+        // ---------- cache: tab separated, one line per song ----------
+        private Dictionary<string, (long, long, TrackInfo)> ReadCache()
+        {
+            var d = new Dictionary<string, (long, long, TrackInfo)>();
+            try
+            {
+                if (!File.Exists(CachePath)) return d;
+                foreach (var line in File.ReadAllLines(CachePath, Encoding.UTF8))
+                {
+                    var f = line.Split('\t');
+                    if (f.Length < 13 || f[0] == "#v1") continue;
+                    var info = new TrackInfo
+                    {
+                        Title = Un(f[3]), Artist = Un(f[4]), AlbumArtist = Un(f[5]), Album = Un(f[6]), Genre = Un(f[7]),
+                        Year = U(f[8]), TrackNumber = U(f[9]), TrackCount = U(f[10]), DiscNumber = U(f[11]),
+                        Duration = TimeSpan.FromMilliseconds(long.TryParse(f[12], out var ms) ? ms : 0),
+                    };
+                    d[Un(f[0]).ToLowerInvariant()] = (long.Parse(f[1]), long.Parse(f[2]), info);
+                }
+            }
+            catch { d.Clear(); }
+            return d;
+        }
+
+        private void WriteCache()
+        {
+            try
+            {
+                var sb = new StringBuilder("#v1\n");
+                foreach (var s in Songs.Where(x => !x.Missing))
+                {
+                    long ticks = File.GetLastWriteTimeUtc(s.LocalPath).Ticks;
+                    var i = s.Info;
+                    sb.Append(string.Join("\t", Esc(s.Track.IpodPath), s.Size.ToString(), ticks.ToString(), Esc(i.Title), Esc(i.Artist), Esc(i.AlbumArtist),
+                        Esc(i.Album), Esc(i.Genre), i.Year.ToString(), i.TrackNumber.ToString(), i.TrackCount.ToString(), i.DiscNumber.ToString(),
+                        ((long)i.Duration.TotalMilliseconds).ToString(CultureInfo.InvariantCulture))).Append('\n');
+                }
+                Directory.CreateDirectory(Device.ITunesPath);
+                File.WriteAllText(CachePath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { /* the cache is only an optimisation */ }
+        }
+
+        private static string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\t", "\\t").Replace("\n", "\\n").Replace("\r", "");
+        private static string Un(string s)
+        {
+            if (s.IndexOf('\\') < 0) return s.Length == 0 ? null : s;
+            var sb = new StringBuilder();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\\' && i + 1 < s.Length) { i++; sb.Append(s[i] == 't' ? '\t' : s[i] == 'n' ? '\n' : s[i]); }
+                else sb.Append(s[i]);
+            }
+            return sb.ToString();
+        }
+        private static uint U(string s) => uint.TryParse(s, out var v) ? v : 0;
+
+        public static void CopyWithProgress(string src, string dest, IProgress<double> progress, CancellationToken ct)
+        {
+            using (var i = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            using (var o = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+            {
+                var buf = new byte[1 << 18];
+                long total = i.Length, done = 0;
+                int n;
+                while ((n = i.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    o.Write(buf, 0, n);
+                    done += n;
+                    progress?.Report(total > 0 ? (double)done / total : 1);
+                }
+                o.Flush(true);
+            }
+            if (new FileInfo(dest).Length != new FileInfo(src).Length) throw new IOException("Copy to the iPod was incomplete. The device may have been unplugged.");
+        }
+    }
+
+    public static class Format
+    {
+        public static string Size(long bytes)
+        {
+            if (bytes >= 1L << 30) return (bytes / (double)(1L << 30)).ToString("0.00", CultureInfo.InvariantCulture) + " GB";
+            if (bytes >= 1L << 20) return (bytes / (double)(1L << 20)).ToString("0", CultureInfo.InvariantCulture) + " MB";
+            if (bytes >= 1L << 10) return (bytes / 1024.0).ToString("0", CultureInfo.InvariantCulture) + " KB";
+            return bytes + " B";
+        }
+
+        public static string Time(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
+    }
+}
