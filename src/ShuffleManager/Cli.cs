@@ -94,7 +94,7 @@ namespace ShuffleManager
             var pids = UsbInfo.AppleProductIds();
             Console.WriteLine("Root:            " + dev.Root);
             Console.WriteLine("SysInfo model:   " + (dev.ModelNumber ?? "(none)"));
-            Console.WriteLine("Apple USB PIDs:  " + (pids.Count == 0 ? "(none found)" : string.Join(", ", pids.Select(p => "0x" + p.ToString("X4") + " → " + ShuffleModels.GenerationName(ShuffleModels.GenerationFromUsbPid(p))))));
+            Console.WriteLine("Apple USB PIDs:  " + (pids.Count == 0 ? "(none found)" : string.Join(", ", pids.Select(p => "0x" + p.ToString("X4") + " = " + ShuffleModels.GenerationName(ShuffleModels.GenerationFromUsbPid(p))))));
             Console.WriteLine("Database file:   " + (dev.HasDatabase ? new FileInfo(dev.DatabasePath).Length + " bytes" : "(missing)"));
             var fmt = dev.DetectFormat();
             Console.WriteLine("Database format: " + fmt);
@@ -110,10 +110,10 @@ namespace ShuffleManager
                 Console.WriteLine("Tracks:          " + db.Tracks.Count + "   Playlists (besides master): " + db.Playlists.Count + (fmt == DbFormat.Gen34 ? "   VoiceOver: " + db.VoiceOverEnabled : ""));
                 foreach (var t in db.Tracks.Take(15))
                     Console.WriteLine("  " + t.FileType.ToString().PadRight(4) + " " + t.IpodPath + (File.Exists(t.ToLocalPath(dev.Root)) ? "" : "   [FILE MISSING]"));
-                if (db.Tracks.Count > 15) Console.WriteLine("  … " + (db.Tracks.Count - 15) + " more");
+                if (db.Tracks.Count > 15) Console.WriteLine("  ... " + (db.Tracks.Count - 15) + " more");
                 var reser = db.Serialize();
                 var orig = File.ReadAllBytes(dev.DatabasePath);
-                Console.WriteLine("Re-serialise check: " + (reser.SequenceEqual(orig) ? "identical bytes" : "differs (" + orig.Length + " → " + reser.Length + " bytes); expected if iTunes wrote it"));
+                Console.WriteLine("Re-serialise check: " + (reser.SequenceEqual(orig) ? "identical bytes" : "differs (" + orig.Length + " -> " + reser.Length + " bytes); expected if iTunes wrote it"));
             }
             Console.WriteLine("Backups:         " + dev.ListBackups().Count);
             return 0;
@@ -152,7 +152,7 @@ namespace ShuffleManager
             var lib = DeviceLibrary.Open(dev, fmt);
             var pipe = new MusicPipeline(new ToolManager());
             var files = MusicPipeline.ExpandSources(paths);
-            Console.WriteLine("Loading " + files.Count + " files as " + fmt + "…");
+            Console.WriteLine("Loading " + files.Count + " files as " + fmt + "...");
             int ok = 0;
             foreach (var f in files)
             {
@@ -160,15 +160,16 @@ namespace ShuffleManager
                 {
                     using (var p = pipe.PrepareForDeviceAsync(f, null, CancellationToken.None).GetAwaiter().GetResult())
                     {
-                        var song = lib.AddFile(p.Path, p.Info, null, CancellationToken.None);
-                        Console.WriteLine("  + " + song.Track.IpodPath + "  ←  " + Path.GetFileName(f) + (p.Converted ? " (converted)" : ""));
+                        var song = lib.AddFile(p.Path, p.Info, null, CancellationToken.None, f);
+                        Console.WriteLine("  + " + song.Track.IpodPath + "  <-  " + Path.GetFileName(f) + (p.Converted ? " (converted)" : "") + "  [" + song.Info.DisplayArtist + " - " + song.Info.DisplayTitle() + "]");
                         ok++;
                     }
                 }
                 catch (Exception ex) { Console.WriteLine("  ! " + Path.GetFileName(f) + ": " + ex.Message); }
             }
+            bool hadDb = dev.HasDatabase;
             lib.Save();
-            Console.WriteLine("Saved database: " + lib.Songs.Count + " songs (" + ok + " added). Backup: " + dev.BackupPath);
+            Console.WriteLine("Saved database: " + lib.Songs.Count + " songs (" + ok + " added). " + (hadDb ? "Previous version backed up to " + dev.BackupPath : "No previous database, so nothing to back up."));
             return 0;
         }
 

@@ -88,6 +88,29 @@ namespace ShuffleManager.Tests
         }
 
         [Theory]
+        [InlineData("tone.wav")]
+        [InlineData("tone.mp3")]
+        public void Untagged_file_gets_title_from_its_original_name(string fixture)
+        {
+            using (var t = Fx.FakeIpod())
+            {
+                var src = t.Sub("07 - Mira Sen - Rain on Tin Roofs" + Path.GetExtension(fixture));
+                File.Copy(Fx.Audio(fixture), src);
+                var lib = DeviceLibrary.Open(new IpodDevice(t.Path), DbFormat.Gen34);
+                var song = lib.AddFile(src, TagService.Read(src), null, CancellationToken.None, src);
+                Assert.Equal("Rain on Tin Roofs", song.Info.Title);
+                Assert.Equal("Mira Sen", song.Info.Artist);
+                lib.Save();
+                File.Delete(Path.Combine(t.Path, "iPod_Control", "iTunes", "ShuffleManager.cache")); // force reading tags from the device file
+                var again = DeviceLibrary.Open(new IpodDevice(t.Path), DbFormat.Unknown);
+                Assert.Equal("Rain on Tin Roofs", again.Songs[0].Info.Title);
+                Assert.Equal("Mira Sen", again.Songs[0].Info.Artist);
+                Assert.Equal(7u, again.Songs[0].Info.TrackNumber);
+                Assert.Equal("Mira Sen - Rain on Tin Roofs.mp3", FileNaming.ArtistTitle(again.Songs[0].Info, ".mp3"));
+            }
+        }
+
+        [Theory]
         [InlineData(DbFormat.Gen12)]
         [InlineData(DbFormat.Gen34)]
         public void Library_add_save_reopen_remove_rebuild(DbFormat fmt)

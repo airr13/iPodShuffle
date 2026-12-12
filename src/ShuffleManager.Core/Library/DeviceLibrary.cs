@@ -78,7 +78,8 @@ namespace ShuffleManager.Core.Library
         /// Copies a ready-to-play file (MP3/AAC/WAV) onto the device and adds it to the database (in memory;
         /// call <see cref="Save"/> afterwards).
         /// </summary>
-        public LibrarySong AddFile(string preparedFile, TrackInfo info, IProgress<double> progress, CancellationToken ct)
+        /// <param name="originalName">The user's original file, used to name untagged songs (its file name becomes the title).</param>
+        public LibrarySong AddFile(string preparedFile, TrackInfo info, IProgress<double> progress, CancellationToken ct, string originalName = null)
         {
             var ext = Path.GetExtension(preparedFile).ToLowerInvariant();
             if (!AudioFormats.IsDevicePlayableExtension(preparedFile)) throw new InvalidOperationException("Only MP3, AAC and WAV files can go on the shuffle. Convert first.");
@@ -96,6 +97,8 @@ namespace ShuffleManager.Core.Library
                 try { File.Delete(dest); } catch { }
                 throw;
             }
+            if (string.IsNullOrWhiteSpace(info.Title) || string.IsNullOrWhiteSpace(info.Artist))
+                info = FillFromFileName(dest, info, originalName ?? preparedFile);
             var track = new ShuffleTrack
             {
                 IpodPath = Device.ToIpodPath(dest),
@@ -106,9 +109,35 @@ namespace ShuffleManager.Core.Library
             if (ext == ".m4b") { track.Bookmarkable = true; track.IncludeInShuffle = false; }
             Database.Tracks.Add(track);
             var song = new LibrarySong { Track = track, Info = info, LocalPath = dest, Size = new FileInfo(dest).Length };
+            info.Cover = null; // don't keep artwork in memory
             Songs.Add(song);
             Dirty = true;
             return song;
+        }
+
+        /// <summary>Untagged file: take title (and artist/track when the name has them) from the file name and write them into the device copy.</summary>
+        private static TrackInfo FillFromFileName(string deviceFile, TrackInfo info, string originalName)
+        {
+            var guess = FileNaming.GuessFromFileName(originalName);
+            var filled = info.Clone();
+            if (string.IsNullOrWhiteSpace(filled.Title)) filled.Title = guess.title;
+            if (string.IsNullOrWhiteSpace(filled.Artist) && guess.artist != null) filled.Artist = guess.artist;
+            if (filled.TrackNumber == 0 && guess.track > 0) filled.TrackNumber = guess.track;
+            try
+            {
+                var withCover = TagService.Read(deviceFile, includeCover: true);
+                filled.Cover = withCover.Cover;
+                filled.CoverMime = withCover.CoverMime;
+                TagService.Write(deviceFile, filled);
+                var reread = TagService.Read(deviceFile);
+                reread.Title = string.IsNullOrWhiteSpace(reread.Title) ? filled.Title : reread.Title;
+                reread.Artist = string.IsNullOrWhiteSpace(reread.Artist) ? filled.Artist : reread.Artist;
+                return reread;
+            }
+            catch (IOException)
+            {
+                return filled; // the cache still keeps the name even if the format can't hold tags
+            }
         }
 
         public void Remove(IEnumerable<LibrarySong> songs)

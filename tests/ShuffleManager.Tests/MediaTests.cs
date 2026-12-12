@@ -31,6 +31,20 @@ namespace ShuffleManager.Tests
             Assert.Equal("Rain", FileNaming.Expand("{##} {Title}", new TrackInfo { Title = "Rain" }));
         }
 
+        [Theory]
+        [InlineData("tone440.wav", null, "tone440", 0u)]
+        [InlineData("01 - Artist - Song Name.flac", "Artist", "Song Name", 1u)]
+        [InlineData("03. Song.mp3", null, "Song", 3u)]
+        [InlineData("Artist – A - B.mp3", "Artist", "A - B", 0u)]
+        [InlineData("2001 A Space Odyssey.mp3", null, "2001 A Space Odyssey", 0u)]
+        public void Guesses_tags_from_file_name(string file, string artist, string title, uint track)
+        {
+            var g = FileNaming.GuessFromFileName(file);
+            Assert.Equal(artist, g.artist);
+            Assert.Equal(title, g.title);
+            Assert.Equal(track, g.track);
+        }
+
         [Fact]
         public void Unique_appends_counter()
         {

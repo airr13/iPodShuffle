@@ -805,7 +805,7 @@ namespace ShuffleManager.UI
                     {
                         j.Report("Copying to iPod", 0);
                         lock (_libLock)
-                            lib.AddFile(prepared.Path, prepared.Info, new Progress<double>(f => j.Report("Copying to iPod", f)), ct);
+                            lib.AddFile(prepared.Path, prepared.Info, new Progress<double>(f => j.Report("Copying to iPod", f)), ct, file);
                         j.Report(prepared.Converted ? "Converted and loaded" : "Loaded", 1);
                     }
                 },

@@ -57,6 +57,27 @@ namespace ShuffleManager.Core.Library
             return string.Join(Path.DirectorySeparatorChar.ToString(), parts);
         }
 
+        /// <summary>
+        /// Guesses artist/title/track from a file name such as "01 - Artist - Title.flac" or "03. Title.mp3".
+        /// Used only for files that have no tags.
+        /// </summary>
+        public static (string artist, string title, uint track) GuessFromFileName(string path)
+        {
+            var name = Path.GetFileNameWithoutExtension(path) ?? "";
+            name = name.Replace('_', ' ').Trim();
+            uint track = 0;
+            var m = System.Text.RegularExpressions.Regex.Match(name, @"^(\d{1,3})(?:\s*[-.)]\s*|\s+)(.+)$");
+            if (m.Success && m.Groups[2].Value.Trim().Length > 0)
+            {
+                track = uint.Parse(m.Groups[1].Value);
+                name = m.Groups[2].Value.Trim();
+            }
+            var parts = System.Text.RegularExpressions.Regex.Split(name, @"\s+[-–—]\s+");
+            if (parts.Length >= 2)
+                return (parts[0].Trim(), string.Join(" - ", parts.Skip(1)).Trim(), track);
+            return (null, name, track);
+        }
+
         /// <summary>Returns <paramref name="path"/>, or "name (2).ext", "name (3).ext"... if it exists.</summary>
         public static string Unique(string path, Func<string, bool> exists = null)
         {
