@@ -473,7 +473,7 @@ namespace ShuffleManager.UI
                     break;
             }
             var title = "Shuffle Manager";
-            if (_devState == DevState.Ready || _devState == DevState.Busy) title += " - " + _deviceName + " (" + drive + ")";
+            if (_devState == DevState.Ready || _devState == DevState.Busy) title += (_devState == DevState.Busy ? " - iPod busy, " : " - iPod connected, ") + drive;
             if (Text != title) Text = title;
             _conn.Text = _devState == DevState.Ready ? "● iPod connected" : _devState == DevState.Busy ? "● iPod busy" : _devState == DevState.Reading ? "● Reading iPod" :
                 _devState == DevState.Error ? "● iPod error" : _devState == DevState.UsbOnly ? "● Waiting for iPod drive" : "● No iPod";
@@ -487,7 +487,7 @@ namespace ShuffleManager.UI
             var label = _volumeLabel;
             if (_device == null || !string.Equals(_device.Root, root, StringComparison.OrdinalIgnoreCase))
                 try { label = new DriveInfo(root).VolumeLabel; } catch { label = null; }
-            return string.IsNullOrWhiteSpace(label) ? letter : "\"" + label + "\" (" + letter + ")";
+            return string.IsNullOrWhiteSpace(label) ? letter : label + " (" + letter + ")";
         }
 
         private void OnBannerAction()
