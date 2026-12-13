@@ -35,6 +35,8 @@ namespace ShuffleManager.Core.Database
         /// <summary>Gen 3/4: 0 = no limit.</summary>
         public byte MaxVolume { get; set; }
         public bool VoiceOverEnabled { get; set; }
+        /// <summary>The 64-byte bdhs header as read from the device (3rd/4th gen), reused on write.</summary>
+        internal byte[] RawGen34Header { get; set; }
 
         public static DbFormat DetectFormat(byte[] data)
         {

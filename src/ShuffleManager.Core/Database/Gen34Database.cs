@@ -35,12 +35,17 @@ namespace ShuffleManager.Core.Database
             int thOff = I32(d, 36);
             int phOff = I32(d, 40);
 
+            // Keep the header iTunes wrote so a rewrite changes only the fields we own.
+            db.RawGen34Header = new byte[DbHeaderSize];
+            Buffer.BlockCopy(d, 0, db.RawGen34Header, 0, Math.Min(DbHeaderSize, d.Length));
+
             Expect(d, thOff, "hths");
             int n = I32(d, thOff + 8);
             if (n != trackCount) trackCount = Math.Min(n, trackCount);
+            int thTable = OffsetTable(d, thOff, n, 20);
             for (int i = 0; i < n; i++)
             {
-                int o = I32(d, thOff + 20 + i * 4);
+                int o = I32(d, thTable + i * 4);
                 Expect(d, o, "rths");
                 var raw = new byte[TrackRecordSize];
                 Buffer.BlockCopy(d, o, raw, 0, TrackRecordSize);
@@ -72,9 +77,10 @@ namespace ShuffleManager.Core.Database
             {
                 Expect(d, phOff, "hphs");
                 int p = I32(d, phOff + 8);
+                int phTable = OffsetTable(d, phOff, p, PlaylistHeaderSize);
                 for (int i = 0; i < p; i++)
                 {
-                    int o = I32(d, phOff + PlaylistHeaderSize + i * 4);
+                    int o = I32(d, phTable + i * 4);
                     Expect(d, o, "lphs");
                     int songs = I32(d, o + 8);
                     int type = I32(d, o + 24);
@@ -90,6 +96,20 @@ namespace ShuffleManager.Core.Database
                 }
             }
             return db;
+        }
+
+        /// <summary>
+        /// Where a header's offset table starts. The table always sits at the end of the
+        /// header, so it is found from the header's own length: the reference tool writes a
+        /// 20-byte hphs, while iTunes writes a 72-byte one. Falls back to the short layout
+        /// if the length field looks wrong.
+        /// </summary>
+        internal static int OffsetTable(byte[] d, int headerOffset, int count, int minHeader)
+        {
+            int len = I32(d, headerOffset + 4);
+            int table = headerOffset + len - 4 * count;
+            if (len >= minHeader + 4 * count && table + 4 * count <= d.Length) return table;
+            return headerOffset + minHeader;
         }
 
         public static byte[] Write(ShuffleDatabase db)
@@ -153,8 +173,12 @@ namespace ShuffleManager.Core.Database
                 foreach (var l in lists) ms.Write(l, 0, l.Length);
 
                 var buf = ms.ToArray();
+                var hdr = db.RawGen34Header;
+                if (hdr != null && hdr.Length == DbHeaderSize && hdr[0] == (byte)'b')
+                    Buffer.BlockCopy(hdr, 0, buf, 0, DbHeaderSize); // keeps iTunes' version and unknown fields
+                else
+                    W32(buf, 4, 0x02000003);
                 Ascii(buf, 0, "bdhs");
-                W32(buf, 4, 0x02000003);
                 W32(buf, 8, DbHeaderSize);
                 W32(buf, 12, tracks.Count);
                 W32(buf, 16, lists.Count);

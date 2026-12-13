@@ -32,7 +32,7 @@ namespace ShuffleManager
         public static int Run(string[] args)
         {
             if (Console.IsOutputRedirected == false) AttachConsole(-1);
-            try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }
+            try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { } // no BOM: it shows as "?" in redirected output
             var a = args.Skip(1).ToList();
             if (a.Count == 0) { Console.WriteLine("Usage: ShuffleManager.exe --cli inspect|list|backup|add|offload|rebuild|restore|eject [root] ..."); return 2; }
             var cmd = a[0].ToLowerInvariant();

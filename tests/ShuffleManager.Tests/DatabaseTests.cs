@@ -85,6 +85,60 @@ namespace ShuffleManager.Tests
             Assert.Equal(bytes, back.Serialize());
         }
 
+        /// <summary>
+        /// iTunes writes a 72-byte hphs (the offset table sits at its end, not at +0x14) and
+        /// header version 0x02010001 with VoiceOver on. Seen on a real 4th-gen shuffle.
+        /// </summary>
+        private static byte[] ItunesStyle(byte[] ours)
+        {
+            const int extra = 72 - 0x14 - 4 * 2; // header grows to 72 bytes for 2 playlists
+            int ph = BitConverter.ToInt32(ours, 40);
+            int count = BitConverter.ToInt32(ours, ph + 8);
+            Assert.Equal(2, count);
+            var d = new byte[ours.Length + extra];
+            Buffer.BlockCopy(ours, 0, d, 0, ph + 0x14);                       // up to the fixed hphs part
+            Buffer.BlockCopy(ours, ph + 0x14, d, ph + 0x14 + extra, ours.Length - ph - 0x14); // table + lists move down
+            for (int k = 0; k < extra; k++) d[ph + 0x14 + k] = 0xEE;          // filler that must not be read as offsets
+            BitConverter.GetBytes(72).CopyTo(d, ph + 4);
+            for (int i = 0; i < count; i++)
+            {
+                int at = ph + 72 - 4 * count + 4 * i;
+                BitConverter.GetBytes(BitConverter.ToInt32(d, at) + extra).CopyTo(d, at);
+            }
+            BitConverter.GetBytes(0x02010001).CopyTo(d, 4);
+            d[29] = 1;
+            d[50] = 0x5A; // an unknown header byte that should survive a rewrite
+            return d;
+        }
+
+        [Fact]
+        public void Reads_itunes_written_playlist_header_and_keeps_its_header()
+        {
+            var db = new ShuffleDatabase { Format = DbFormat.Gen34 };
+            for (int i = 0; i < 3; i++)
+                db.Tracks.Add(new ShuffleTrack { IpodPath = "/iPod_Control/Music/F00/T" + i + ".mp3", FileType = ShuffleFileType.Mp3, Dbid = Gen34Database.Md5Prefix("t" + i) });
+            var pl = new ShufflePlaylist { Name = "Gym", ListType = 2 };
+            pl.TrackPaths.Add(db.Tracks[2].IpodPath);
+            pl.TrackPaths.Add(db.Tracks[0].IpodPath);
+            db.Playlists.Add(pl);
+
+            var itunes = ItunesStyle(db.Serialize());
+            var back = ShuffleDatabase.Parse(itunes);
+            Assert.Equal(3, back.Tracks.Count);
+            Assert.True(back.VoiceOverEnabled);
+            Assert.Single(back.Playlists);
+            Assert.Equal(new[] { db.Tracks[2].IpodPath, db.Tracks[0].IpodPath }, back.Playlists[0].TrackPaths);
+            Assert.Equal(db.Tracks[1].Dbid, back.Tracks[1].Dbid); // VoiceOver clips are keyed on the dbid
+
+            var rewritten = back.Serialize();
+            Assert.Equal(0x02010001, BitConverter.ToInt32(rewritten, 4));
+            Assert.Equal(1, rewritten[29]);
+            Assert.Equal(0x5A, rewritten[50]);
+            Assert.Equal(3, BitConverter.ToInt32(rewritten, 12));
+            var again = ShuffleDatabase.Parse(rewritten);
+            Assert.Equal(back.Playlists[0].TrackPaths, again.Playlists[0].TrackPaths);
+        }
+
         [Fact]
         public void Unicode_paths_are_utf8()
         {
