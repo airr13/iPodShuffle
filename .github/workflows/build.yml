@@ -22,7 +22,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath src/ShuffleManager/bin/Release/net48/ShuffleManager.exe -ArgumentList '--selftest-ui', "$env:RUNNER_TEMP\ui-selftest.txt" -Wait -PassThru
-          Get-Content "$env:RUNNER_TEMP\ui-selftest.txt.steps" -ErrorAction SilentlyContinue
+          Get-Content "$env:RUNNER_TEMP\ui-selftest.txt.steps" -ErrorAction SilentlyContinue | Select-String -Pattern "voice|FAIL|closed"
           Get-Content "$env:RUNNER_TEMP\ui-selftest.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
       - name: Upload exe

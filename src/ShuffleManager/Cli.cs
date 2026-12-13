@@ -18,7 +18,8 @@ namespace ShuffleManager
     ///   ShuffleManager.exe --cli inspect [root]
     ///   ShuffleManager.exe --cli list [root]
     ///   ShuffleManager.exe --cli backup [root] destFolder
-    ///   ShuffleManager.exe --cli add [--gen 12|34] [root] file-or-folder...
+    ///   ShuffleManager.exe --cli add [--gen 12|34] [--playlist Name] [--audiobook] [--no-voice] [root] file-or-folder...
+    ///   ShuffleManager.exe --cli playlists [root]
     ///   ShuffleManager.exe --cli offload [root] destFolder
     ///   ShuffleManager.exe --cli rebuild [root]
     ///   ShuffleManager.exe --cli restore [root] backupFile
@@ -34,12 +35,17 @@ namespace ShuffleManager
             if (Console.IsOutputRedirected == false) AttachConsole(-1);
             try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { } // no BOM: it shows as "?" in redirected output
             var a = args.Skip(1).ToList();
-            if (a.Count == 0) { Console.WriteLine("Usage: ShuffleManager.exe --cli inspect|list|backup|add|offload|rebuild|restore|eject [root] ..."); return 2; }
+            if (a.Count == 0) { Console.WriteLine("Usage: ShuffleManager.exe --cli inspect|list|playlists|backup|add|offload|rebuild|restore|eject [root] ..."); return 2; }
             var cmd = a[0].ToLowerInvariant();
             a.RemoveAt(0);
             DbFormat gen = DbFormat.Unknown;
             int gi = a.FindIndex(x => x == "--gen");
             if (gi >= 0 && gi + 1 < a.Count) { gen = a[gi + 1] == "12" ? DbFormat.Gen12 : a[gi + 1] == "34" ? DbFormat.Gen34 : DbFormat.Unknown; a.RemoveRange(gi, 2); }
+            string playlist = null;
+            int pi = a.FindIndex(x => x == "--playlist");
+            if (pi >= 0 && pi + 1 < a.Count) { playlist = a[pi + 1]; a.RemoveRange(pi, 2); }
+            bool audiobook = a.Remove("--audiobook");
+            bool noVoice = a.Remove("--no-voice");
             string root = a.Count > 0 && IpodDevice.LooksLikeIpod(a[0]) ? Pop(a) : FindIpod();
             try
             {
@@ -51,7 +57,8 @@ namespace ShuffleManager
                     case "inspect": return Inspect(dev);
                     case "list": return List(dev, gen);
                     case "backup": return Backup(dev, Need(a, "destination folder"));
-                    case "add": return Add(dev, gen, a);
+                    case "add": return Add(dev, gen, a, playlist, audiobook, !noVoice);
+                    case "playlists": return Playlists(dev, gen);
                     case "offload": return Offload(dev, gen, Need(a, "destination folder"));
                     case "rebuild": return Rebuild(dev, gen);
                     case "restore": dev.RestoreBackup(Need(a, "backup file")); Console.WriteLine("Restored."); return 0;
@@ -145,11 +152,13 @@ namespace ShuffleManager
             return 0;
         }
 
-        private static int Add(IpodDevice dev, DbFormat gen, List<string> paths)
+        private static int Add(IpodDevice dev, DbFormat gen, List<string> paths, string playlist, bool audiobook, bool voice)
         {
             var fmt = ResolveFormat(dev, gen, out _);
             if (fmt == DbFormat.Unknown) { Console.WriteLine("Can't tell the generation. Pass --gen 12 or --gen 34."); return 2; }
             var lib = DeviceLibrary.Open(dev, fmt);
+            if (voice && SapiSynth.Instance.Available) { lib.Voice = SapiSynth.Instance; Console.WriteLine("Spoken names: " + SapiSynth.Instance.VoiceName); }
+            var addedSongs = new List<LibrarySong>();
             var pipe = new MusicPipeline(new ToolManager());
             var files = MusicPipeline.ExpandSources(paths);
             Console.WriteLine("Loading " + files.Count + " files as " + fmt + "...");
@@ -160,16 +169,38 @@ namespace ShuffleManager
                 {
                     using (var p = pipe.PrepareForDeviceAsync(f, null, CancellationToken.None).GetAwaiter().GetResult())
                     {
-                        var song = lib.AddFile(p.Path, p.Info, null, CancellationToken.None, f);
+                        var song = lib.AddFile(p.Path, p.Info, null, CancellationToken.None, f, audiobook);
+                        addedSongs.Add(song);
                         Console.WriteLine("  + " + song.Track.IpodPath + "  <-  " + Path.GetFileName(f) + (p.Converted ? " (converted)" : "") + "  [" + song.Info.DisplayArtist + " - " + song.Info.DisplayTitle() + "]");
                         ok++;
                     }
                 }
                 catch (Exception ex) { Console.WriteLine("  ! " + Path.GetFileName(f) + ": " + ex.Message); }
             }
+            if (playlist != null && addedSongs.Count > 0)
+            {
+                lib.AddToPlaylist(playlist, addedSongs, audiobook ? 4 : 2);
+                Console.WriteLine("Playlist \"" + playlist + "\" (" + (audiobook ? "audiobooks" : "normal") + "): " + lib.FindPlaylist(playlist).TrackPaths.Count + " songs.");
+            }
             bool hadDb = dev.HasDatabase;
             lib.Save();
             Console.WriteLine("Saved database: " + lib.Songs.Count + " songs (" + ok + " added). " + (hadDb ? "Previous version backed up to " + dev.BackupPath : "No previous database, so nothing to back up."));
+            if (lib.Voice != null) Console.WriteLine("Spoken-name clips written: " + lib.LastClipsWritten);
+            return 0;
+        }
+
+        private static int Playlists(IpodDevice dev, DbFormat gen)
+        {
+            var lib = DeviceLibrary.Open(dev, ResolveFormat(dev, gen, out _), readOnly: true);
+            if (lib.Database.Playlists.Count == 0) Console.WriteLine("No playlists besides the main song list.");
+            foreach (var p in lib.Database.Playlists)
+            {
+                var clip = Path.Combine(VoiceOver.PlaylistsFolder(dev), VoiceOver.ClipName(p.Dbid) + ".wav");
+                Console.WriteLine((p.Name ?? "(unnamed)") + " | type " + p.ListType + (p.ListType == 4 ? " (audiobooks)" : "") + " | " + p.TrackPaths.Count + " songs | spoken name: " + (File.Exists(clip) ? "yes" : "no"));
+                foreach (var s in lib.SongsIn(p)) Console.WriteLine("    " + s.Info.DisplayArtist + " - " + s.Info.DisplayTitle(s.LocalPath) + (s.Track.IsAudiobook ? "  [audiobook]" : ""));
+            }
+            int clips = lib.Songs.Count(s => File.Exists(Path.Combine(VoiceOver.TracksFolder(dev), VoiceOver.ClipName(s.Track.Dbid) + ".wav")));
+            Console.WriteLine("Songs with a spoken-name clip: " + clips + " of " + lib.Songs.Count);
             return 0;
         }
 

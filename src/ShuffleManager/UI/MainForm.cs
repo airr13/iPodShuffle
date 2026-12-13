@@ -16,7 +16,7 @@ using ShuffleManager.Native;
 
 namespace ShuffleManager.UI
 {
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         // ---- state ----
         private readonly Settings _settings = Settings.Load();
@@ -41,6 +41,7 @@ namespace ShuffleManager.UI
         // ---- controls ----
         private Label _devName, _devSub, _spaceText, _spaceFree, _emptyHint, _selLabel, _status, _conn;
         private SpaceBar _space;
+        private Button _btnPlaylists, _btnLong;
         private Button _btnRestore, _btnEject, _btnMore, _btnCopy, _btnEdit, _btnRemove, _btnAddFiles, _btnAddFolder, _btnFetch, _btnArtist;
         private RadioButton _rbArtist, _rbAlbum, _rbGenre;
         private ListBox _groups, _activity;
@@ -124,10 +125,12 @@ namespace ShuffleManager.UI
             _btnEject = Theme.Button("⏏  Eject");
             _btnRestore = Theme.Button("↺  Restore backup…");
             _btnMore = Theme.Button("More ▾");
+            _btnPlaylists = Theme.Button("☰  Playlists");
+            _btnPlaylists.Click += (s, e) => OpenPlaylists();
             _btnEject.Click += (s, e) => EjectDevice();
             _btnRestore.Click += (s, e) => RestoreBackup();
             _btnMore.Click += (s, e) => ShowMoreMenu();
-            header.Controls.AddRange(new Control[] { icon, _devName, _devSub, _spaceText, _spaceFree, _space, _btnMore, _btnRestore, _btnEject });
+            header.Controls.AddRange(new Control[] { icon, _devName, _devSub, _spaceText, _spaceFree, _space, _btnPlaylists, _btnMore, _btnRestore, _btnEject });
             header.Resize += (s, e) => LayoutHeader(header);
 
             // ---------- left: groups ----------
@@ -176,7 +179,7 @@ namespace ShuffleManager.UI
             addCard.Controls.AddRange(new Control[] { addTitle, _drop, _btnAddFiles, _btnAddFolder });
             addCard.Resize += (s, e) => { _drop.Width = addCard.Width - 24; _btnAddFiles.Width = _btnAddFolder.Width = (addCard.Width - 32) / 2; _btnAddFolder.Left = 12 + _btnAddFiles.Width + 8; };
 
-            var netCard = new CardPanel { Dock = DockStyle.Top, Height = 150 };
+            var netCard = new CardPanel { Dock = DockStyle.Top, Height = 186 };
             var netTitle = Theme.Label("From the internet", Theme.Bold); netTitle.Location = new Point(12, 10);
             _url = new TextBox { Location = new Point(12, 36), Width = 240, Font = Theme.Base };
             SetCue(_url, "Paste a YouTube link…");
@@ -185,8 +188,10 @@ namespace ShuffleManager.UI
             _btnFetch.Click += (s, e) => FetchYouTube();
             _btnArtist = Theme.Button("🔍  Find songs by artist…"); _btnArtist.Location = new Point(12, 102); _btnArtist.Width = 240;
             _btnArtist.Click += (s, e) => OpenArtistSearch();
-            netCard.Controls.AddRange(new Control[] { netTitle, _url, _btnFetch, _btnArtist });
-            netCard.Resize += (s, e) => { _url.Width = _btnFetch.Width = _btnArtist.Width = netCard.Width - 24; };
+            _btnLong = Theme.Button("🎧  Long audio (talks, lectures)…"); _btnLong.Location = new Point(12, 138); _btnLong.Width = 240;
+            _btnLong.Click += (s, e) => OpenLongAudio(null);
+            netCard.Controls.AddRange(new Control[] { netTitle, _url, _btnFetch, _btnArtist, _btnLong });
+            netCard.Resize += (s, e) => { _url.Width = _btnFetch.Width = _btnArtist.Width = _btnLong.Width = netCard.Width - 24; };
 
             var actCard = new CardPanel { Dock = DockStyle.Fill };
             var actTitle = Theme.Label("Activity", Theme.Bold); actTitle.Location = new Point(12, 10);
@@ -312,7 +317,7 @@ namespace ShuffleManager.UI
         private void LayoutHeader(Panel header)
         {
             int x = header.Width - 14;
-            foreach (var b in new[] { _btnEject, _btnRestore, _btnMore })
+            foreach (var b in new[] { _btnEject, _btnRestore, _btnMore, _btnPlaylists })
             {
                 x -= b.Width;
                 b.Location = new Point(x, 22);
@@ -562,6 +567,7 @@ namespace ShuffleManager.UI
                 var lib = await Task.Run(() =>
                 {
                     var l = DeviceLibrary.Open(device, format, progress);
+                    if (_settings.SpokenNames && SapiSynth.Instance.Available) l.Voice = SapiSynth.Instance;
                     if (l.Database.Format != format)
                     {
                         // Hardware says another format: convert the database (backed up on save).
@@ -621,6 +627,7 @@ namespace ShuffleManager.UI
             _groups.Enabled = on;
             RefreshAll();
             UpdateBanner();
+            RaiseLibraryChanged();
         }
 
         private void RefreshAll()
@@ -929,7 +936,7 @@ namespace ShuffleManager.UI
             AudioMatcher.Normalize(artist) + "|" + AudioMatcher.Normalize(title) + "|" + (int)Math.Round(d.TotalSeconds / 3.0);
 
         /// <summary>Queues one PC file for loading. Returns the job.</summary>
-        internal Job EnqueueLoadFile(string file, string displayTitle = null, HashSet<string> existing = null)
+        internal Job EnqueueLoadFile(string file, string displayTitle = null, HashSet<string> existing = null, bool audiobook = false, Action<LibrarySong> onLoaded = null)
         {
             var ext = Path.GetExtension(file);
             var pending = new PendingLoad
@@ -951,15 +958,18 @@ namespace ShuffleManager.UI
                     if (existing != null && existing.Contains(SongKey(info.DisplayArtist, info.DisplayTitle(file), info.Duration)))
                     {
                         j.Report("Already on the iPod, skipped", 1);
+                        if (onLoaded != null) { LibrarySong same; lock (_libLock) same = lib.FindSame(info, file); onLoaded(same); }
                         return;
                     }
                     var p = new Progress<(string stage, double f)>(x => j.Report(x.stage, x.f));
                     using (var prepared = await _pipe.PrepareForDeviceAsync(file, p, ct).ConfigureAwait(false))
                     {
                         j.Report("Copying to iPod", 0);
+                        LibrarySong added;
                         lock (_libLock)
-                            lib.AddFile(prepared.Path, prepared.Info, new Progress<double>(f => j.Report("Copying to iPod", f)), ct, file);
+                            added = lib.AddFile(prepared.Path, prepared.Info, new Progress<double>(f => j.Report("Copying to iPod", f)), ct, file, audiobook);
                         j.Report(prepared.Converted ? "Converted and loaded" : "Loaded", 1);
+                        onLoaded?.Invoke(added);
                     }
                 },
             };
@@ -989,6 +999,7 @@ namespace ShuffleManager.UI
             {
                 if (message != null) SetStatus(message);
                 RefreshAll();
+                RaiseLibraryChanged();
                 _artistForm?.RefreshOwnership();
             }));
         }
@@ -1119,6 +1130,8 @@ namespace ShuffleManager.UI
         {
             var m = new ContextMenuStrip();
             var on = _device != null;
+            m.Items.Add("Saved playlists…", null, (s, e) => OpenPlaylists());
+            m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Rebuild song list from files on the iPod", null, (s, e) => Rebuild()).Enabled = on;
             m.Items.Add("Change iPod generation…", null, (s, e) => ChangeGeneration()).Enabled = on;
             m.Items.Add("Open iPod in Explorer", null, (s, e) => Process.Start("explorer.exe", _device.Root)).Enabled = on;
@@ -1185,6 +1198,12 @@ namespace ShuffleManager.UI
                     j.Report("Reading video info", -1);
                     var info = await new YouTubeClient(yt).GetInfoAsync(url, ct).ConfigureAwait(false);
                     j.Title = info.VideoTitle;
+                    if (info.Duration >= LongAudio.Threshold)
+                    {
+                        j.Report("Long video: choose how to save it", 1);
+                        BeginInvoke(new Action(() => OfferLongAudio(info)));
+                        return;
+                    }
                     var tags = info.SuggestTags();
                     j.Report("Fetching thumbnail", -1);
                     if (!string.IsNullOrEmpty(info.ThumbnailUrl))
@@ -1389,6 +1408,20 @@ namespace ShuffleManager.UI
                 finally { try { Directory.Delete(fake, true); } catch { } }
             }
 
+            // Windows' voice for spoken names (the CI machine may have none; then it's only reported).
+            SelfTestStep("voice");
+            try
+            {
+                if (SapiSynth.Instance.Available)
+                {
+                    var pcm = SapiSynth.Instance.SpeakPcm("Gym playlist");
+                    if (pcm == null || pcm.Length < 4410) failures.Add("Voice: Windows voice gave no audio.");
+                    else SelfTestStep("voice ok: " + SapiSynth.Instance.VoiceName + ", " + pcm.Length + " bytes");
+                }
+                else SelfTestStep("voice: none installed");
+            }
+            catch (Exception ex) { failures.Add("Voice: " + ex); }
+
             if (main != null)
             {
                 Check("ArtistSearchForm", () => new ArtistSearchForm(main, main._settings, main._tools), f =>
@@ -1400,6 +1433,15 @@ namespace ShuffleManager.UI
                 Check("BackupForm", () => new BackupForm(new List<string>()));
                 Check("SettingsForm", () => new SettingsForm(main._settings));
                 Check("TagEditorForm", () => new TagEditorForm(new TrackInfo { Title = "Song", Artist = "Artist" }, "Edit song details", "From YouTube: test", "Save", "AAC 256 kbps"));
+                Check("PlaylistsForm", () => new PlaylistsForm(main));
+                Check("LongAudioForm(empty)", () => new LongAudioForm(main, null, false));
+                Check("LongAudioForm(video)", () =>
+                {
+                    var v = new YouTubeInfo { Id = "x", Url = "https://www.youtube.com/watch?v=x", VideoTitle = "A Long Lecture (Full Audio)", Channel = "Some University", Duration = TimeSpan.FromMinutes(95) };
+                    v.Chapters.Add(new YouTubeChapter { Title = "One", Start = TimeSpan.Zero, End = TimeSpan.FromMinutes(50) });
+                    v.Chapters.Add(new YouTubeChapter { Title = "Two", Start = TimeSpan.FromMinutes(50), End = TimeSpan.FromMinutes(95) });
+                    return new LongAudioForm(main, v, true);
+                }, f => { foreach (var r in AllControls(f).OfType<RadioButton>()) { r.Checked = true; Pump(); } });
                 Check("TagEditorForm(empty)", () => new TagEditorForm(new TrackInfo(), "Edit song details", null, "Save"));
                 SelfTestStep("try { main.Close(); main.Dispose(); }");
                 try { main.Close(); main.Dispose(); } catch (Exception ex) { failures.Add("MainForm close: " + ex); }

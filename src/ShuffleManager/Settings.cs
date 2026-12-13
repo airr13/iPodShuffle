@@ -53,6 +53,13 @@ namespace ShuffleManager
         public string OffloadPattern { get => Get("OffloadPattern", "{Artist} - {Title}"); set => _v["OffloadPattern"] = value; }
         public string LastOffloadFolder { get => Get("LastOffloadFolder", Environment.GetFolderPath(Environment.SpecialFolder.MyMusic)); set => _v["LastOffloadFolder"] = value; }
         public bool LoadAfterDownload { get => Get("LoadAfterDownload", "1") == "1"; set => _v["LoadAfterDownload"] = value ? "1" : "0"; }
+        /// <summary>Make VoiceOver clips (spoken song and playlist names) with Windows' voice.</summary>
+        public bool SpokenNames { get => Get("SpokenNames", "1") == "1"; set => _v["SpokenNames"] = value ? "1" : "0"; }
+        /// <summary>Saved playlists (.m3u8). Default: "Playlists" inside the music folder.</summary>
+        public string PlaylistFolder { get => Get("PlaylistFolder", Path.Combine(MusicFolder, "Playlists")); set => _v["PlaylistFolder"] = value; }
+        public int LongAudioKbps { get => int.TryParse(Get("LongAudioKbps", "64"), out var b) ? b : 64; set => _v["LongAudioKbps"] = value.ToString(); }
+        /// <summary>Whole, Chapters or Parts.</summary>
+        public string LongAudioSplit { get => Get("LongAudioSplit", "Chapters"); set => _v["LongAudioSplit"] = value; }
         public int AacBitrate { get => int.TryParse(Get("AacBitrate", "256"), out var b) ? b : 256; set => _v["AacBitrate"] = value.ToString(); }
     }
 }

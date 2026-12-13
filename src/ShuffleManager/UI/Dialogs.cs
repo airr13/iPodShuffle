@@ -100,7 +100,7 @@ namespace ShuffleManager.UI
     {
         public SettingsForm(Settings settings) : base("Settings", "Save")
         {
-            ClientSize = new Size(560, 330);
+            ClientSize = new Size(600, 340);
             int y = 14;
             TextBox Row(string label, string value, string hint)
             {
@@ -120,8 +120,11 @@ namespace ShuffleManager.UI
             br.SelectedItem = settings.AacBitrate.ToString();
             if (br.SelectedIndex < 0) br.SelectedIndex = 2;
             Controls.AddRange(new Control[] { brl, br });
+            var spoken = new CheckBox { Text = "Spoken song and playlist names on the iPod (uses Windows' built-in voice)", AutoSize = true, Location = new Point(160, y + 22), Checked = settings.SpokenNames };
+            Controls.Add(spoken);
             Ok.Click += (s, e) =>
             {
+                settings.SpokenNames = spoken.Checked;
                 settings.MusicFolder = folder.Text.Trim();
                 settings.DownloadPattern = dl.Text.Trim();
                 settings.OffloadPattern = off.Text.Trim();
