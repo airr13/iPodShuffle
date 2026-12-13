@@ -37,6 +37,21 @@ namespace ShuffleManager.Core.Database
         /// <summary>Remember playback position (audiobooks, podcasts).</summary>
         public bool Bookmarkable { get; set; }
 
+        /// <summary>
+        /// Audiobook-style track: remembers its position and stays out of shuffle (.m4b files are
+        /// always treated this way). Such tracks are written after the music in iTunesSD.
+        /// </summary>
+        public bool IsAudiobook =>
+            (Bookmarkable && !IncludeInShuffle) ||
+            string.Equals(Path.GetExtension(IpodPath ?? ""), ".m4b", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Marks the track as an audiobook (resume position, not in shuffle) or as music.</summary>
+        public void SetAudiobook(bool on)
+        {
+            Bookmarkable = on;
+            IncludeInShuffle = !on;
+        }
+
         public int TrackNumber { get; set; } = 1;
         public int DiscNumber { get; set; }
         public int AlbumId { get; set; }

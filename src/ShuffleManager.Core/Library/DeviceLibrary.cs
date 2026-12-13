@@ -31,6 +31,15 @@ namespace ShuffleManager.Core.Library
         public bool Dirty { get; private set; }
 
         private string CachePath => Path.Combine(Device.ITunesPath, "ShuffleManager.cache");
+        private string PlaylistNamesPath => Path.Combine(Device.ITunesPath, "ShuffleManager.playlists");
+
+        /// <summary>Speech for VoiceOver clips (4th gen). Null = don't make clips.</summary>
+        public ISpeechSynth Voice { get; set; }
+
+        /// <summary>Clips written by the last <see cref="Save"/>.</summary>
+        public int LastClipsWritten { get; private set; }
+
+        public const string AudiobooksPlaylist = "Audiobooks";
 
         private DeviceLibrary(IpodDevice device, ShuffleDatabase db)
         {
@@ -44,6 +53,7 @@ namespace ShuffleManager.Core.Library
             var db = device.LoadDatabase(formatIfNoDatabase);
             var lib = new DeviceLibrary(device, db);
             var cache = lib.ReadCache();
+            lib.ReadPlaylistNames();
             int i = 0;
             foreach (var t in db.Tracks)
             {
@@ -80,9 +90,11 @@ namespace ShuffleManager.Core.Library
         /// call <see cref="Save"/> afterwards).
         /// </summary>
         /// <param name="originalName">The user's original file, used to name untagged songs (its file name becomes the title).</param>
-        public LibrarySong AddFile(string preparedFile, TrackInfo info, IProgress<double> progress, CancellationToken ct, string originalName = null)
+        /// <param name="audiobook">Long spoken audio: stored as .m4b, remembers its position, stays out of shuffle.</param>
+        public LibrarySong AddFile(string preparedFile, TrackInfo info, IProgress<double> progress, CancellationToken ct, string originalName = null, bool audiobook = false)
         {
             var ext = Path.GetExtension(preparedFile).ToLowerInvariant();
+            if (audiobook && (ext == ".m4a" || ext == ".mp4")) ext = ".m4b";
             if (!AudioFormats.IsDevicePlayableExtension(preparedFile)) throw new InvalidOperationException("Only MP3, AAC and WAV files can go on the shuffle. Convert first.");
             var len = new FileInfo(preparedFile).Length;
             if (len + 2 * 1024 * 1024 > Device.FreeBytes && Device.TotalBytes > 0)
@@ -107,7 +119,9 @@ namespace ShuffleManager.Core.Library
                 TrackNumber = (int)Math.Max(1, info.TrackNumber),
                 DiscNumber = (int)info.DiscNumber,
             };
-            if (ext == ".m4b") { track.Bookmarkable = true; track.IncludeInShuffle = false; }
+            if (audiobook || ext == ".m4b") track.SetAudiobook(true);
+            // A stable id per song: it names the song's VoiceOver clip.
+            track.Dbid = Gen34Database.Md5Prefix(track.IpodPath + "|" + info.DisplayArtist + "|" + info.DisplayTitle(dest));
             Database.Tracks.Add(track);
             var song = new LibrarySong { Track = track, Info = info, LocalPath = dest, Size = new FileInfo(dest).Length };
             info.Cover = null; // don't keep artwork in memory
@@ -197,7 +211,108 @@ namespace ShuffleManager.Core.Library
                 t => byTrack.TryGetValue(t, out var s) ? s.Info.DisplayArtist : null);
             Device.SaveDatabase(Database);
             WriteCache();
+            WritePlaylistNames();
             Dirty = false;
+            LastClipsWritten = 0;
+            if (Voice != null && Database.Format == DbFormat.Gen34)
+            {
+                try
+                {
+                    LastClipsWritten = VoiceOver.WriteMissing(Device,
+                        Songs.Where(x => !x.Missing).Select(x => (x.Track.Dbid, VoiceOver.TrackText(x.Info, x.LocalPath))),
+                        Database.Playlists.Where(p => !string.IsNullOrWhiteSpace(p.Name)).Select(p => (p.Dbid, p.Name)),
+                        Voice);
+                }
+                catch (IOException) { /* spoken names are a nicety; the song list is already saved */ }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // ---------- playlists on the iPod ----------
+        public ShufflePlaylist FindPlaylist(string name) =>
+            Database.Playlists.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Gets or creates a playlist on the iPod. Type 2 = normal, 4 = audiobooks.</summary>
+        public ShufflePlaylist EnsurePlaylist(string name, int type = 2)
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A playlist needs a name.");
+            var pl = FindPlaylist(name);
+            if (pl == null)
+            {
+                pl = new ShufflePlaylist { Name = name.Trim(), ListType = type, Dbid = Gen34Database.Md5Prefix("playlist:" + name.Trim().ToLowerInvariant()) };
+                Database.Playlists.Add(pl);
+                Dirty = true;
+            }
+            else if (pl.ListType != type) { pl.ListType = type; Dirty = true; }
+            return pl;
+        }
+
+        /// <summary>Makes the iPod playlist hold exactly these songs, in this order.</summary>
+        public void SetPlaylist(string name, IEnumerable<LibrarySong> songs, int type = 2)
+        {
+            var pl = EnsurePlaylist(name, type);
+            pl.TrackPaths.Clear();
+            foreach (var s in songs)
+                if (!pl.TrackPaths.Contains(s.Track.IpodPath, StringComparer.OrdinalIgnoreCase)) pl.TrackPaths.Add(s.Track.IpodPath);
+            Dirty = true;
+        }
+
+        public void AddToPlaylist(string name, IEnumerable<LibrarySong> songs, int type = 2)
+        {
+            var pl = EnsurePlaylist(name, type);
+            foreach (var s in songs)
+                if (!pl.TrackPaths.Contains(s.Track.IpodPath, StringComparer.OrdinalIgnoreCase)) pl.TrackPaths.Add(s.Track.IpodPath);
+            Dirty = true;
+        }
+
+        public void DeletePlaylist(string name)
+        {
+            var pl = FindPlaylist(name);
+            if (pl == null) return;
+            Database.Playlists.Remove(pl);
+            VoiceOver.DeletePlaylistClip(Device, pl.Dbid);
+            Dirty = true;
+        }
+
+        public List<LibrarySong> SongsIn(ShufflePlaylist pl)
+        {
+            var byPath = Songs.GroupBy(s => s.Track.IpodPath, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            return pl.TrackPaths.Select(p => byPath.TryGetValue(p, out var s) ? s : null).Where(s => s != null).ToList();
+        }
+
+        /// <summary>Same song already on the iPod (artist, title and length within a few seconds)?</summary>
+        public LibrarySong FindSame(TrackInfo info, string fallbackPath = null)
+        {
+            var key = SongMatch.Key(info, fallbackPath);
+            return Songs.FirstOrDefault(s => SongMatch.Key(s.Info, s.LocalPath) == key);
+        }
+
+        private void ReadPlaylistNames()
+        {
+            try
+            {
+                if (!File.Exists(PlaylistNamesPath)) return;
+                foreach (var line in File.ReadAllLines(PlaylistNamesPath, Encoding.UTF8))
+                {
+                    var f = line.Split('\t');
+                    if (f.Length < 2 || line.StartsWith("#")) continue;
+                    var pl = Database.Playlists.FirstOrDefault(p => VoiceOver.ClipName(p.Dbid) == f[0]);
+                    if (pl != null) pl.Name = Un(f[f.Length - 1]);
+                }
+            }
+            catch { }
+        }
+
+        private void WritePlaylistNames()
+        {
+            try
+            {
+                var sb = new StringBuilder("#v1\tdbid\ttype\tname\n");
+                foreach (var p in Database.Playlists.Where(p => !string.IsNullOrWhiteSpace(p.Name)))
+                    sb.Append(VoiceOver.ClipName(p.Dbid)).Append('\t').Append(p.ListType).Append('\t').Append(Esc(p.Name)).Append('\n');
+                File.WriteAllText(PlaylistNamesPath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
         }
 
         // ---------- cache: tab separated, one line per song ----------

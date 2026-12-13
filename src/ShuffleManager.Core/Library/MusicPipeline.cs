@@ -147,6 +147,60 @@ namespace ShuffleManager.Core.Library
             }
         }
 
+        /// <summary>
+        /// Downloads a long video's audio once and writes it as speech-friendly .m4b file(s) into
+        /// <paramref name="folder"/>: one file, one per chapter, or fixed-length parts. Each part is
+        /// tagged (title, channel as artist, numbered as tracks, cover from the thumbnail).
+        /// Returns the saved files in order.
+        /// </summary>
+        public async Task<List<string>> DownloadLongAudioAsync(YouTubeInfo video, TrackInfo wholeTags, LongAudioOptions options, string folder,
+            IProgress<(string stage, double fraction)> progress, CancellationToken ct)
+        {
+            options = options ?? new LongAudioOptions();
+            var yt = await Tools.EnsureYtDlpAsync(progress, ct).ConfigureAwait(false);
+            var ffPath = await Tools.EnsureFfmpegAsync(progress, ct).ConfigureAwait(false);
+            var ff = new Ffmpeg(ffPath);
+            var job = System.IO.Path.Combine(WorkDir, "long-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(job);
+            try
+            {
+                var client = new YouTubeClient(yt);
+                var raw = await client.DownloadAudioAsync(video.Url ?? ("https://www.youtube.com/watch?v=" + video.Id), job,
+                    new Progress<double>(f => progress?.Report(("Downloading", f))), ct).ConfigureAwait(false);
+
+                byte[] cover = wholeTags.Cover;
+                if (cover == null && !string.IsNullOrEmpty(video.ThumbnailUrl))
+                    cover = await FetchSquareCoverAsync(ff, video.ThumbnailUrl, job, ct).ConfigureAwait(false);
+
+                var duration = video.Duration > TimeSpan.Zero ? video.Duration : wholeTags.Duration;
+                var parts = LongAudio.PlanParts(duration, video.Chapters.Select(c => new YouTubeChapter { Title = c.Title, Start = c.Start, End = c.End }).ToList(), options);
+                Directory.CreateDirectory(folder);
+                var saved = new List<string>();
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var part = parts[i];
+                    var tmp = System.IO.Path.Combine(job, "part" + i + ".m4b");
+                    int index = i;
+                    var conv = new Progress<double>(f => progress?.Report((parts.Count > 1 ? "Converting part " + (index + 1) + " of " + parts.Count : "Converting", (index + f) / parts.Count)));
+                    bool whole = parts.Count == 1;
+                    await ff.ToSpeechAacAsync(raw, tmp, options.Kbps, whole ? (TimeSpan?)null : part.Start, whole ? (TimeSpan?)null : part.End, duration, conv, ct).ConfigureAwait(false);
+                    var tags = LongAudio.PartTags(wholeTags, part, parts.Count);
+                    if (cover != null) { tags.Cover = cover; tags.CoverMime = TagService.GuessMime(cover); }
+                    TagService.Write(tmp, tags);
+                    var dest = FileNaming.Unique(System.IO.Path.Combine(folder, LongAudio.FileNameFor(wholeTags, part, parts.Count)));
+                    File.Copy(tmp, dest, false);
+                    saved.Add(dest);
+                }
+                progress?.Report(("Saved", 1));
+                return saved;
+            }
+            finally
+            {
+                try { Directory.Delete(job, true); } catch { }
+            }
+        }
+
         public async Task<byte[]> FetchSquareCoverAsync(Ffmpeg ff, string coverUrl, string workDir, CancellationToken ct)
         {
             try

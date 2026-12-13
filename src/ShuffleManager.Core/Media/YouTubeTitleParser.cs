@@ -55,6 +55,16 @@ namespace ShuffleManager.Core.Media
             return r;
         }
 
+        /// <summary>Removes "(Official Video)", "[4K]", "| Full Audio" style noise but keeps the rest of the title as is.</summary>
+        public static string CleanTitle(string videoTitle)
+        {
+            var t = (videoTitle ?? "").Trim();
+            var cleaned = Noise.Replace(t, "");
+            cleaned = TrailingNoise.Replace(cleaned, "");
+            cleaned = Regex.Replace(cleaned, @"\s{2,}", " ").Trim().Trim('-', '–', '—', ' ', '|');
+            return cleaned.Length > 0 ? cleaned : t;
+        }
+
         /// <summary>"Artist - Topic" / "ArtistVEVO" / "Artist Official" → "Artist".</summary>
         public static string CleanChannel(string channel)
         {

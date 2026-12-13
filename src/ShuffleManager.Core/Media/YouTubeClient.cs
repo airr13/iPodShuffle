@@ -25,6 +25,8 @@ namespace ShuffleManager.Core.Media
         public TimeSpan Duration { get; set; }
         public string ThumbnailUrl { get; set; }
         public bool HasM4aAudio { get; set; }
+        /// <summary>The video's chapters, if the uploader marked any.</summary>
+        public List<YouTubeChapter> Chapters { get; } = new List<YouTubeChapter>();
 
         /// <summary>Pre-filled tags: artist/title split from the video title, channel as fallback.</summary>
         public TrackInfo SuggestTags()
@@ -42,6 +44,13 @@ namespace ShuffleManager.Core.Media
                 Duration = Duration,
             };
         }
+    }
+
+    public sealed class YouTubeChapter
+    {
+        public string Title { get; set; }
+        public TimeSpan Start { get; set; }
+        public TimeSpan End { get; set; }
     }
 
     public sealed class SearchEntry
@@ -85,6 +94,13 @@ namespace ShuffleManager.Core.Media
             var ud = Json.Str(j, "upload_date");
             if (ud != null && DateTime.TryParseExact(ud, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) info.UploadDate = d;
             info.HasM4aAudio = Json.Arr(j, "formats").Any(f => Json.Str(f, "ext") == "m4a" && Json.Str(f, "vcodec") == "none");
+            foreach (var c in Json.Arr(j, "chapters"))
+            {
+                var start = Json.Num(c, "start_time") ?? 0;
+                var end = Json.Num(c, "end_time") ?? 0;
+                if (end <= start) continue;
+                info.Chapters.Add(new YouTubeChapter { Title = (Json.Str(c, "title") ?? "").Trim(), Start = TimeSpan.FromSeconds(start), End = TimeSpan.FromSeconds(end) });
+            }
             return info;
         }
 

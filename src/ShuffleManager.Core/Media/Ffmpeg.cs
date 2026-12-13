@@ -25,6 +25,25 @@ namespace ShuffleManager.Core.Media
             return RunAsync(args, duration, progress, ct, output);
         }
 
+        /// <summary>
+        /// Speech-friendly AAC for long talks: mono at <paramref name="kbps"/> (64 kbps is about
+        /// 28 MB an hour), in an .m4b/.m4a container. Optionally cuts the range [start, end).
+        /// </summary>
+        public Task ToSpeechAacAsync(string input, string output, int kbps, TimeSpan? start, TimeSpan? end, TimeSpan duration, IProgress<double> progress, CancellationToken ct)
+        {
+            var args = new List<string> { "-y", "-hide_banner", "-nostdin" };
+            if (start.HasValue && start.Value > TimeSpan.Zero) { args.Add("-ss"); args.Add(Seconds(start.Value)); }
+            if (end.HasValue) { args.Add("-to"); args.Add(Seconds(end.Value)); }
+            args.AddRange(new[] { "-i", input, "-vn", "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1",
+                "-c:a", "aac", "-b:a", kbps + "k", "-ar", "44100", "-ac", "1", "-movflags", "+faststart" });
+            if (output.EndsWith(".m4b", StringComparison.OrdinalIgnoreCase)) { args.Add("-f"); args.Add("ipod"); }
+            args.AddRange(new[] { "-progress", "pipe:1", "-nostats", output });
+            var length = start.HasValue || end.HasValue ? (end ?? duration) - (start ?? TimeSpan.Zero) : duration;
+            return RunAsync(args, length, progress, ct, output);
+        }
+
+        private static string Seconds(TimeSpan t) => t.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+
         /// <summary>Re-wraps AAC audio (e.g. YouTube's fragmented M4A) into a plain .m4a without re-encoding.</summary>
         public Task RemuxAacAsync(string input, string output, TimeSpan duration, IProgress<double> progress, CancellationToken ct)
         {

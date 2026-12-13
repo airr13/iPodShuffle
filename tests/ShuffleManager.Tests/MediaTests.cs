@@ -237,5 +237,27 @@ namespace ShuffleManager.Tests
                 Assert.Equal(0xD8, b[1]);
             }
         }
+
+        [SkippableFact]
+        public async Task Speech_aac_m4b_part_is_mono_tagged_and_cut()
+        {
+            var tools = new ToolManager(Path.Combine(Path.GetTempPath(), "sm-no-tools"));
+            Skip.If(tools.FindFfmpeg() == null, "ffmpeg not on PATH");
+            using (var t = new TempDir())
+            {
+                var ff = new Ffmpeg(tools.FindFfmpeg());
+                var src = TagService.Read(Fx.Audio("tone.wav"));
+                var outFile = t.Sub("part.m4b");
+                var half = TimeSpan.FromTicks(src.Duration.Ticks / 2);
+                await ff.ToSpeechAacAsync(Fx.Audio("tone.wav"), outFile, 64, TimeSpan.Zero, half, src.Duration, null, CancellationToken.None);
+                TagService.Write(outFile, new TrackInfo { Title = "Talk (1 of 2)", Artist = "Speaker", Album = "Talk", Genre = "Audiobook", TrackNumber = 1, TrackCount = 2 });
+                var r = TagService.Read(outFile);
+                Assert.Equal("Talk (1 of 2)", r.Title);
+                Assert.Equal("Audiobook", r.Genre);
+                Assert.Contains("mp4a", r.Codec.ToLowerInvariant());
+                Assert.InRange(r.Duration.TotalSeconds, half.TotalSeconds - 0.3, half.TotalSeconds + 0.3);
+                Assert.True(ShuffleManager.Core.AudioFormats.IsDevicePlayableExtension(outFile));
+            }
+        }
     }
 }

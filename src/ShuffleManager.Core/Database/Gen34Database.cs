@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -84,7 +85,13 @@ namespace ShuffleManager.Core.Database
                     Expect(d, o, "lphs");
                     int songs = I32(d, o + 8);
                     int type = I32(d, o + 24);
-                    if (type == 1) continue; // master list is rebuilt from the track list
+                    if (type == 1)
+                    {
+                        // The master list is rebuilt from the track list; keep its dbid (its voice clip).
+                        db.MasterDbid = new byte[8];
+                        Buffer.BlockCopy(d, o + 16, db.MasterDbid, 0, 8);
+                        continue;
+                    }
                     var pl = new ShufflePlaylist { ListType = type };
                     Buffer.BlockCopy(d, o + 16, pl.Dbid, 0, 8);
                     for (int k = 0; k < songs; k++)
@@ -114,7 +121,10 @@ namespace ShuffleManager.Core.Database
 
         public static byte[] Write(ShuffleDatabase db)
         {
-            var tracks = db.Tracks;
+            // Music first, then audiobooks: the header and each playlist store how many entries
+            // are "non audiobook/podcast", and the firmware treats the rest as spoken word.
+            var tracks = db.Tracks.Where(t => !t.IsAudiobook).Concat(db.Tracks.Where(t => t.IsAudiobook)).ToList();
+            int musicCount = tracks.Count(t => !t.IsAudiobook);
             using (var ms = new MemoryStream())
             {
                 // --- database header (patched at the end) ---
@@ -140,18 +150,23 @@ namespace ShuffleManager.Core.Database
                 }
 
                 // --- playlists: master first, then the extra lists that still have tracks ---
+                // Master first, then normal lists, audiobook lists, and podcasts last (the firmware assumes that).
                 var lists = new List<byte[]>();
+                var types = new List<int>();
                 var all = new List<int>();
                 for (int i = 0; i < tracks.Count; i++) all.Add(i);
-                lists.Add(BuildPlaylist(1, new byte[8], all));
-                foreach (var pl in db.Playlists)
+                lists.Add(BuildPlaylist(1, db.MasterDbid ?? new byte[8], all, tracks));
+                types.Add(1);
+                foreach (var pl in db.Playlists.OrderBy(p => p.ListType == 4 ? 1 : p.ListType == 3 ? 2 : 0))
                 {
                     var idx = new List<int>();
                     foreach (var p in pl.TrackPaths)
-                        if (index.TryGetValue(p, out int k)) idx.Add(k);
+                        if (index.TryGetValue(p, out int k) && !idx.Contains(k)) idx.Add(k);
                     if (idx.Count == 0) continue;
-                    var dbid = IsZero(pl.Dbid) ? Md5Prefix(pl.Name ?? "Playlist") : pl.Dbid;
-                    lists.Add(BuildPlaylist(pl.ListType == 1 ? 2 : pl.ListType, dbid, idx));
+                    if (IsZero(pl.Dbid)) pl.Dbid = Md5Prefix("playlist:" + (pl.Name ?? "Playlist"));
+                    int type = pl.ListType == 1 ? 2 : pl.ListType;
+                    lists.Add(BuildPlaylist(type, pl.Dbid, idx, tracks));
+                    types.Add(type);
                 }
 
                 int phOff = (int)ms.Position;
@@ -160,9 +175,10 @@ namespace ShuffleManager.Core.Database
                 Ascii(ph, 0, "hphs");
                 W32(ph, 4, phLen);
                 W32(ph, 8, lists.Count);
-                ph[12] = 0xFF; ph[13] = 0xFF; // non-podcast lists (as written by the reference tool)
-                ph[14] = 0x01; ph[15] = 0x00; // master lists
-                ph[16] = 0xFF; ph[17] = 0xFF; // non-audiobook lists
+                // Counts by kind; 0xFFFF when no list of that kind exists (as the reference tool writes it).
+                W16(ph, 12, types.Any(t => t == 3) ? types.Count(t => t != 3) : 0xFFFF); // non-podcast lists
+                W16(ph, 14, 1);                                                           // master lists
+                W16(ph, 16, types.Any(t => t == 4) ? types.Count(t => t != 4) : 0xFFFF); // non-audiobook lists
                 int off = phOff + phLen;
                 for (int i = 0; i < lists.Count; i++)
                 {
@@ -184,7 +200,7 @@ namespace ShuffleManager.Core.Database
                 W32(buf, 16, lists.Count);
                 buf[28] = db.MaxVolume;
                 buf[29] = (byte)(db.VoiceOverEnabled ? 1 : 0);
-                W32(buf, 32, tracks.Count); // tracks without podcasts
+                W32(buf, 32, musicCount); // tracks that aren't podcasts or audiobooks
                 W32(buf, 36, thOff);
                 W32(buf, 40, phOff);
                 return buf;
@@ -218,19 +234,20 @@ namespace ShuffleManager.Core.Database
             W32(r, T_AlbumId, t.AlbumId);
             W16(r, T_Track, t.TrackNumber);
             W16(r, T_Disc, t.DiscNumber);
-            var dbid = t.Dbid == null || t.Dbid.Length != 8 || IsZero(t.Dbid) ? Md5Prefix(t.IpodPath) : t.Dbid;
+            if (t.Dbid == null || t.Dbid.Length != 8 || IsZero(t.Dbid)) t.Dbid = Md5Prefix(t.IpodPath); // kept: it names the VoiceOver clip
+            var dbid = t.Dbid;
             Buffer.BlockCopy(dbid, 0, r, T_Dbid, 8);
             W32(r, T_ArtistId, t.ArtistId);
             return r;
         }
 
-        private static byte[] BuildPlaylist(int type, byte[] dbid, List<int> trackIdx)
+        private static byte[] BuildPlaylist(int type, byte[] dbid, List<int> trackIdx, List<ShuffleTrack> tracks)
         {
             var r = new byte[PlaylistRecordHeaderSize + trackIdx.Count * 4];
             Ascii(r, 0, "lphs");
             W32(r, 4, r.Length);
             W32(r, 8, trackIdx.Count);
-            W32(r, 12, trackIdx.Count); // non-audio (as written by the reference tool)
+            W32(r, 12, trackIdx.Count(i => !tracks[i].IsAudiobook)); // songs that aren't audiobooks or podcasts
             Buffer.BlockCopy(dbid, 0, r, 16, 8);
             W32(r, 24, type);
             for (int i = 0; i < trackIdx.Count; i++) W32(r, PlaylistRecordHeaderSize + i * 4, trackIdx[i]);
