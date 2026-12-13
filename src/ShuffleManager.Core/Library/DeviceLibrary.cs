@@ -38,7 +38,8 @@ namespace ShuffleManager.Core.Library
             Database = db;
         }
 
-        public static DeviceLibrary Open(IpodDevice device, DbFormat formatIfNoDatabase, IProgress<(int done, int total)> progress = null)
+        /// <param name="readOnly">true leaves the device untouched (no metadata cache is written).</param>
+        public static DeviceLibrary Open(IpodDevice device, DbFormat formatIfNoDatabase, IProgress<(int done, int total)> progress = null, bool readOnly = false)
         {
             var db = device.LoadDatabase(formatIfNoDatabase);
             var lib = new DeviceLibrary(device, db);
@@ -49,7 +50,7 @@ namespace ShuffleManager.Core.Library
                 lib.Songs.Add(lib.MakeSong(t, cache));
                 progress?.Report((++i, db.Tracks.Count));
             }
-            lib.WriteCache();
+            if (!readOnly) lib.WriteCache();
             return lib;
         }
 

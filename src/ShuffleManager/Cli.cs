@@ -121,7 +121,7 @@ namespace ShuffleManager
 
         private static int List(IpodDevice dev, DbFormat gen)
         {
-            var lib = DeviceLibrary.Open(dev, ResolveFormat(dev, gen, out _));
+            var lib = DeviceLibrary.Open(dev, ResolveFormat(dev, gen, out _), readOnly: true); // list/offload never write to the iPod
             foreach (var s in lib.Songs)
                 Console.WriteLine(s.Track.IpodPath + " | " + s.Info.DisplayArtist + " | " + s.Info.DisplayTitle(s.LocalPath) + " | " + s.Info.DisplayAlbum + " | " + s.Info.DisplayGenre + " | " + s.Info.Year + " | " + Format.Time(s.Info.Duration) + (s.Missing ? " | MISSING" : ""));
             Console.WriteLine(lib.Songs.Count + " songs.");
@@ -175,7 +175,7 @@ namespace ShuffleManager
 
         private static int Offload(IpodDevice dev, DbFormat gen, string dest)
         {
-            var lib = DeviceLibrary.Open(dev, ResolveFormat(dev, gen, out _));
+            var lib = DeviceLibrary.Open(dev, ResolveFormat(dev, gen, out _), readOnly: true); // list/offload never write to the iPod
             var written = MusicPipeline.CopyToPc(lib.Songs, dest, "{Artist} - {Title}", null, CancellationToken.None);
             foreach (var w in written) Console.WriteLine("  " + w);
             Console.WriteLine(written.Count + " songs copied.");
