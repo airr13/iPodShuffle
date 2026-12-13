@@ -1308,6 +1308,8 @@ namespace ShuffleManager.UI
         internal static List<string> RunUiSelfTest()
         {
             var failures = new List<string>();
+            if (!(SynchronizationContext.Current is WindowsFormsSynchronizationContext))
+                failures.Add("Self-test isn't running on a WinForms message loop.");
             void Pump() { for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(20); } }
             void Check(string name, Func<Form> make, Action<Form> poke = null)
             {

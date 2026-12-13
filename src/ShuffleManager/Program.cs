@@ -140,9 +140,21 @@ namespace ShuffleManager
                 Environment.Exit(3);
             }) { IsBackground = true };
             watchdog.Start();
-            List<string> failures;
-            try { failures = MainForm.RunUiSelfTest(); lock (stray) failures.AddRange(stray); }
-            catch (Exception ex) { failures = new List<string> { "Self-test: " + ex }; }
+            // Run inside a real message loop, like the app does: without one, await continuations
+            // resume off the UI thread (DoEvents alone drops the WinForms synchronization context).
+            List<string> failures = null;
+            EventHandler idle = null;
+            idle = (s, e) =>
+            {
+                Application.Idle -= idle;
+                try { failures = MainForm.RunUiSelfTest(); }
+                catch (Exception ex) { failures = new List<string> { "Self-test: " + ex }; }
+                Application.ExitThread();
+            };
+            Application.Idle += idle;
+            Application.Run();
+            if (failures == null) failures = new List<string> { "Self-test didn't run." };
+            lock (stray) failures.AddRange(stray);
             var report = failures.Count == 0 ? "UI self-test passed." : "UI self-test FAILED:\r\n" + string.Join("\r\n\r\n", failures);
             try { if (reportPath != null) File.WriteAllText(reportPath, report); } catch { }
             try { Console.WriteLine(report); } catch { }
