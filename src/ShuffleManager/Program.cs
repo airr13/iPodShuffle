@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -20,17 +22,66 @@ namespace ShuffleManager
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (s, e) => ShowError(e.Exception);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => ShowError(e.ExceptionObject as Exception);
-            using (var single = new Mutex(true, "ShuffleManager.SingleInstance", out bool first))
+            using (var single = new Mutex(false, "ShuffleManager.SingleInstance"))
             {
-                if (!first)
+                if (!TakeSingleInstance(single)) return 0;
+                try
                 {
-                    MessageBox.Show("Shuffle Manager is already running.", "Shuffle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return 0;
+                    Application.Run(new MainForm());
                 }
-                Application.Run(new MainForm());
+                catch (Exception ex)
+                {
+                    // Report and exit cleanly, so a crash never leaves a hidden process holding the lock.
+                    ShowError(ex);
+                    return 1;
+                }
+                finally
+                {
+                    try { single.ReleaseMutex(); } catch { }
+                }
             }
             return 0;
         }
+
+        /// <summary>
+        /// One copy at a time. If another copy has a window, bring it to the front. If it has
+        /// none (crashed or stuck), offer to close it and carry on.
+        /// </summary>
+        private static bool TakeSingleInstance(Mutex single)
+        {
+            if (Wait(single, 0)) return true;
+            var me = Process.GetCurrentProcess();
+            var others = Process.GetProcessesByName(me.ProcessName).Where(p => p.Id != me.Id).ToList();
+            var withWindow = others.FirstOrDefault(p => { try { return p.MainWindowHandle != IntPtr.Zero; } catch { return false; } });
+            if (withWindow != null)
+            {
+                ShowWindow(withWindow.MainWindowHandle, 9 /*SW_RESTORE*/);
+                SetForegroundWindow(withWindow.MainWindowHandle);
+                return false;
+            }
+            if (Wait(single, 3000)) return true; // it was just closing
+            var answer = MessageBox.Show(
+                "Another copy of Shuffle Manager is still running in the background but has no window. It probably got stuck.\n\nClose it and start again?",
+                "Shuffle Manager", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return false;
+            foreach (var p in others)
+            {
+                try { p.Kill(); p.WaitForExit(5000); } catch { }
+            }
+            if (Wait(single, 5000)) return true;
+            MessageBox.Show("Couldn't close the other copy. Please end \"ShuffleManager\" in Task Manager and try again.",
+                "Shuffle Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        private static bool Wait(Mutex m, int ms)
+        {
+            try { return m.WaitOne(ms); }
+            catch (AbandonedMutexException) { return true; } // the previous owner died: the lock is ours now
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         /// <summary>Opens every window off-screen and reports crashes. Exit code 0 = all fine.</summary>
         private static int SelfTest(string reportPath)
