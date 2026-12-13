@@ -17,6 +17,12 @@ jobs:
         run: dotnet test tests/ShuffleManager.Tests -c Release --logger "console;verbosity=normal"
       - name: Build portable exe
         run: dotnet build src/ShuffleManager -c Release
+      - name: UI self-test (opens every window off-screen)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath src/ShuffleManager/bin/Release/net48/ShuffleManager.exe -ArgumentList '--selftest-ui', "$env:RUNNER_TEMP\ui-selftest.txt" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\ui-selftest.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
       - name: Upload exe
         uses: actions/upload-artifact@v4
         with:

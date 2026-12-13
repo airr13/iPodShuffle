@@ -133,7 +133,9 @@ namespace ShuffleManager.UI
             UpdateSaveTo();
 
             // ---------- body ----------
-            var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 360, FixedPanel = FixedPanel.Panel1, BackColor = Theme.Border, SplitterWidth = 1 };
+            // SplitterDistance is set once the form has its real size: on the 150 px default it throws.
+            var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, BackColor = Theme.Border, SplitterWidth = 1 };
+            Load += (s, e) => { try { split.SplitterDistance = Math.Min(360, Math.Max(200, split.Width / 3)); } catch (InvalidOperationException) { } };
             split.Panel1.BackColor = Theme.SidePanel;
             split.Panel2.BackColor = Theme.Panel;
 
@@ -190,7 +192,7 @@ namespace ShuffleManager.UI
             var r = new RadioButton { Text = text, Appearance = Appearance.Button, AutoSize = true, Location = new Point(x, 12), FlatStyle = FlatStyle.Flat, Padding = new Padding(6, 2, 6, 2), Cursor = Cursors.Hand };
             r.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 200);
             r.FlatAppearance.CheckedBackColor = Theme.Selection;
-            r.CheckedChanged += (s, e) => { if (r.Checked) { _tab = text; FillAlbumList(); } };
+            r.CheckedChanged += (s, e) => { if (r.Checked) { _tab = text; if (_albumList != null) FillAlbumList(); } };
             return r;
         }
 

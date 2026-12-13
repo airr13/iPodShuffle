@@ -48,8 +48,14 @@ namespace ShuffleManager.UI
         private int _sortColumn = -1;
         private bool _sortDesc;
 
-        public MainForm()
+        private readonly bool _selfTest;
+
+        public MainForm() : this(false) { }
+
+        /// <param name="selfTest">true builds the window without scanning for an iPod (used by --selftest-ui).</param>
+        internal MainForm(bool selfTest)
         {
+            _selfTest = selfTest;
             _pipe = new MusicPipeline(_tools);
             Text = "Shuffle Manager";
             Font = Theme.Base;
@@ -65,9 +71,12 @@ namespace ShuffleManager.UI
             _jobs.Drained += OnJobsDrained;
             _uiTimer.Tick += (s, e) => { if (_jobsChanged) { _jobsChanged = false; RefreshActivity(); } };
             _uiTimer.Start();
-            _scanTimer.Tick += (s, e) => ScanForDevice();
-            _scanTimer.Start();
-            Shown += (s, e) => ScanForDevice();
+            if (!_selfTest)
+            {
+                _scanTimer.Tick += (s, e) => ScanForDevice();
+                _scanTimer.Start();
+                Shown += (s, e) => ScanForDevice();
+            }
             FormClosing += OnClosing;
             SetDevice(null);
         }
@@ -285,7 +294,7 @@ namespace ShuffleManager.UI
             r.CheckedChanged += (s, e) =>
             {
                 r.ForeColor = r.Checked ? Color.White : Color.FromArgb(27, 27, 27);
-                if (r.Checked) { _groupMode = text; _groupFilter = null; RefreshGroups(); RefreshList(); }
+                if (r.Checked && _groups != null && _list != null) { _groupMode = text; _groupFilter = null; RefreshGroups(); RefreshList(); }
             };
             return r;
         }
@@ -1138,6 +1147,77 @@ namespace ShuffleManager.UI
                 TextRenderer.DrawText(g, pct, Theme.Small, new Rectangle(b.Right - 44, b.Y + 3, 40, 16), Color.FromArgb(60, 60, 60), TextFormatFlags.Right);
                 g.FillRectangle(new SolidBrush(Color.FromArgb(229, 229, 229)), b.X + 4, b.Bottom - 5, b.Width - 8, 3);
                 if (j.Progress >= 0) g.FillRectangle(new SolidBrush(Theme.Accent), b.X + 4, b.Bottom - 5, (int)((b.Width - 8) * Math.Min(1, j.Progress)), 3);
+            }
+        }
+
+        /// <summary>
+        /// Opens this window and every dialog off-screen, exercises the view switches and resizes,
+        /// and closes them again. Catches start-up crashes in CI without an iPod or a network.
+        /// </summary>
+        internal static List<string> RunUiSelfTest()
+        {
+            var failures = new List<string>();
+            void Pump() { for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(20); } }
+            void Check(string name, Func<Form> make, Action<Form> poke = null)
+            {
+                try
+                {
+                    using (var f = make())
+                    {
+                        f.StartPosition = FormStartPosition.Manual;
+                        f.Location = new Point(-4000, -4000);
+                        f.ShowInTaskbar = false;
+                        f.Show();
+                        Pump();
+                        poke?.Invoke(f);
+                        f.Size = new Size(f.MinimumSize.Width > 0 ? f.MinimumSize.Width : 640, f.MinimumSize.Height > 0 ? f.MinimumSize.Height : 480);
+                        Pump();
+                        f.Close();
+                        Pump();
+                    }
+                }
+                catch (Exception ex) { failures.Add(name + ": " + ex); }
+            }
+
+            MainForm main = null;
+            try
+            {
+                main = new MainForm(true) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false };
+                main.Show();
+                Pump();
+                main._rbArtist.Checked = true; Pump();
+                main._rbGenre.Checked = true; Pump();
+                main._rbAlbum.Checked = true; Pump();
+                main._search.Text = "x"; main._search.Text = ""; Pump();
+                main.Size = main.MinimumSize; Pump();
+                main.WindowState = FormWindowState.Maximized; Pump();
+                main.WindowState = FormWindowState.Normal; Pump();
+            }
+            catch (Exception ex) { failures.Add("MainForm: " + ex); }
+
+            if (main != null)
+            {
+                Check("ArtistSearchForm", () => new ArtistSearchForm(main, main._settings, main._tools), f =>
+                {
+                    foreach (var r in AllControls(f).OfType<RadioButton>()) { r.Checked = true; Pump(); }
+                });
+                Check("GenerationForm", () => new GenerationForm());
+                Check("GenerationForm(Gen34)", () => new GenerationForm(DbFormat.Gen34));
+                Check("BackupForm", () => new BackupForm(new List<string>()));
+                Check("SettingsForm", () => new SettingsForm(main._settings));
+                Check("TagEditorForm", () => new TagEditorForm(new TrackInfo { Title = "Song", Artist = "Artist" }, "Edit song details", "From YouTube: test", "Save", "AAC 256 kbps"));
+                Check("TagEditorForm(empty)", () => new TagEditorForm(new TrackInfo(), "Edit song details", null, "Save"));
+                try { main.Close(); main.Dispose(); } catch (Exception ex) { failures.Add("MainForm close: " + ex); }
+            }
+            return failures;
+        }
+
+        private static IEnumerable<Control> AllControls(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                yield return c;
+                foreach (var d in AllControls(c)) yield return d;
             }
         }
 

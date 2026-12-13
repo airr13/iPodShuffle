@@ -90,7 +90,7 @@ namespace ShuffleManager.UI
                 list.Items.Add(new KeyValuePair<string, string>(b, label));
             }
             list.DisplayMember = "Value";
-            list.SelectedIndex = 0;
+            if (list.Items.Count > 0) list.SelectedIndex = 0;
             Controls.AddRange(new Control[] { intro, list });
             Ok.Click += (s, e) => Selected = list.SelectedItem is KeyValuePair<string, string> kv ? kv.Key : null;
         }
