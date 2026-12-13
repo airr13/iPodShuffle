@@ -1,0 +1,4 @@
+/iPod_Control/Music/F00/SM00001.mp3
+/iPod_Control/Music/F00/SM00003.mp3
+/iPod_Control/Music/F01/SM00002.m4a
+/iPod_Control/Music/F01/Zed Song.mp3

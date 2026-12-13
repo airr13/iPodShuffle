@@ -1,0 +1,33 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Test
+        run: dotnet test tests/ShuffleManager.Tests -c Release --logger "console;verbosity=normal"
+      - name: Build portable exe
+        run: dotnet build src/ShuffleManager -c Release
+      - name: UI self-test (opens every window off-screen)
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath src/ShuffleManager/bin/Release/net48/ShuffleManager.exe -ArgumentList '--selftest-ui', "$env:RUNNER_TEMP\ui-selftest.txt" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\ui-selftest.txt.steps" -ErrorAction SilentlyContinue | Select-String -Pattern "voice|FAIL|closed"
+          Get-Content "$env:RUNNER_TEMP\ui-selftest.txt"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShuffleManager
+          path: src/ShuffleManager/bin/Release/net48/ShuffleManager.exe
+          if-no-files-found: error
