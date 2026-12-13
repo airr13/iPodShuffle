@@ -103,9 +103,20 @@ namespace ShuffleManager
                 try { if (reportPath != null) File.AppendAllText(reportPath + ".steps", DateTime.Now.ToString("HH:mm:ss.fff") + " " + step + "\r\n"); } catch { }
             };
             // Watchdog: a modal dialog or a deadlock would otherwise hang CI.
+            var uiThread = Thread.CurrentThread;
             var watchdog = new Thread(() =>
             {
                 Thread.Sleep(90000);
+                string stack = "";
+                try
+                {
+#pragma warning disable 618
+                    uiThread.Suspend();
+                    try { stack = new StackTrace(uiThread, false).ToString(); }
+                    finally { uiThread.Resume(); }
+#pragma warning restore 618
+                }
+                catch (Exception ex) { stack = "(no stack: " + ex.Message + ")"; }
                 var windows = new List<string>();
                 try
                 {
@@ -125,7 +136,7 @@ namespace ShuffleManager
                     }, IntPtr.Zero);
                 }
                 catch (Exception ex) { windows.Add("(couldn't list windows: " + ex.Message + ")"); }
-                try { if (reportPath != null) File.WriteAllText(reportPath, "UI self-test FAILED: hung for 90 s (see the .steps file for the last step reached). Visible windows: " + string.Join("; ", windows)); } catch { }
+                try { if (reportPath != null) File.WriteAllText(reportPath, "UI self-test FAILED: hung for 90 s (see the .steps file for the last step reached). Visible windows: " + string.Join("; ", windows) + "\r\nUI thread stack:\r\n" + stack); } catch { }
                 Environment.Exit(3);
             }) { IsBackground = true };
             watchdog.Start();
