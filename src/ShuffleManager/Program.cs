@@ -80,6 +80,12 @@ namespace ShuffleManager
             catch (AbandonedMutexException) { return true; } // the previous owner died: the lock is ours now
         }
 
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder s, int n);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder s, int n);
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
@@ -100,7 +106,26 @@ namespace ShuffleManager
             var watchdog = new Thread(() =>
             {
                 Thread.Sleep(90000);
-                try { if (reportPath != null) File.WriteAllText(reportPath, "UI self-test FAILED: hung for 90 s (see the .steps file for the last step reached)."); } catch { }
+                var windows = new List<string>();
+                try
+                {
+                    uint pid = (uint)Process.GetCurrentProcess().Id;
+                    EnumWindows((h, l) =>
+                    {
+                        GetWindowThreadProcessId(h, out uint wp);
+                        if (wp == pid && IsWindowVisible(h))
+                        {
+                            var sb = new System.Text.StringBuilder(512);
+                            GetWindowText(h, sb, sb.Capacity);
+                            var cls = new System.Text.StringBuilder(256);
+                            GetClassName(h, cls, cls.Capacity);
+                            windows.Add("\"" + sb + "\" [" + cls + "]");
+                        }
+                        return true;
+                    }, IntPtr.Zero);
+                }
+                catch (Exception ex) { windows.Add("(couldn't list windows: " + ex.Message + ")"); }
+                try { if (reportPath != null) File.WriteAllText(reportPath, "UI self-test FAILED: hung for 90 s (see the .steps file for the last step reached). Visible windows: " + string.Join("; ", windows)); } catch { }
                 Environment.Exit(3);
             }) { IsBackground = true };
             watchdog.Start();

@@ -1319,13 +1319,18 @@ namespace ShuffleManager.UI
                         f.StartPosition = FormStartPosition.Manual;
                         f.Location = new Point(-4000, -4000);
                         f.ShowInTaskbar = false;
+                        SelfTestStep(name + " show");
                         f.Show();
                         Pump();
+                        SelfTestStep(name + " poke");
                         poke?.Invoke(f);
+                        SelfTestStep(name + " resize");
                         f.Size = new Size(f.MinimumSize.Width > 0 ? f.MinimumSize.Width : 640, f.MinimumSize.Height > 0 ? f.MinimumSize.Height : 480);
                         Pump();
+                        SelfTestStep(name + " close");
                         f.Close();
                         Pump();
+                        SelfTestStep(name + " closed");
                     }
                 }
                 catch (Exception ex) { failures.Add(name + ": " + ex); }
