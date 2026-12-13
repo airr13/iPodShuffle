@@ -1303,12 +1303,15 @@ namespace ShuffleManager.UI
         /// Opens this window and every dialog off-screen, exercises the view switches and resizes,
         /// and closes them again. Catches start-up crashes in CI without an iPod or a network.
         /// </summary>
+        internal static Action<string> SelfTestStep = _ => { };
+
         internal static List<string> RunUiSelfTest()
         {
             var failures = new List<string>();
             void Pump() { for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(20); } }
             void Check(string name, Func<Form> make, Action<Form> poke = null)
             {
+                SelfTestStep(name);
                 try
                 {
                     using (var f = make())
@@ -1331,13 +1334,16 @@ namespace ShuffleManager.UI
             MainForm main = null;
             try
             {
+                SelfTestStep("main = new MainForm(true)");
                 main = new MainForm(true) { StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000), ShowInTaskbar = false };
                 main.Show();
                 Pump();
+                SelfTestStep("main._rbArtist.Checked = true;");
                 main._rbArtist.Checked = true; Pump();
                 main._rbGenre.Checked = true; Pump();
                 main._rbAlbum.Checked = true; Pump();
                 main._search.Text = "x"; main._search.Text = ""; Pump();
+                SelfTestStep("main.Size = main.MinimumSize;");
                 main.Size = main.MinimumSize; Pump();
                 main.WindowState = FormWindowState.Maximized; Pump();
                 main.WindowState = FormWindowState.Normal; Pump();
@@ -1350,9 +1356,11 @@ namespace ShuffleManager.UI
                 string fake = Path.Combine(Path.GetTempPath(), "ShuffleManager-selftest-" + Guid.NewGuid().ToString("N"));
                 try
                 {
+                    SelfTestStep("foreach (DevState st in Enum.GetValues(t");
                     foreach (DevState st in Enum.GetValues(typeof(DevState)))
                     {
                         main._devState = st; main._failedRoot = "C:\\"; main._readingRoot = "C:\\"; main._devError = "test";
+                        SelfTestStep("banner " + st);
                         main.UpdateBanner(); Pump();
                         if (st != DevState.Ready && st != DevState.Busy && main._devState != st) failures.Add("Banner: state " + st + " changed to " + main._devState);
                     }
@@ -1360,11 +1368,13 @@ namespace ShuffleManager.UI
                     Directory.CreateDirectory(Path.Combine(fake, "iPod_Control", "iTunes"));
                     Directory.CreateDirectory(Path.Combine(fake, "iPod_Control", "Music", "F00"));
                     File.WriteAllBytes(Path.Combine(fake, "iPod_Control", "iTunes", "iTunesSD"), new ShuffleDatabase { Format = DbFormat.Gen34 }.Serialize());
+                    SelfTestStep("main.OpenDevice(fake");
                     main.OpenDevice(fake + "\\");
                     var until = DateTime.Now.AddSeconds(15);
                     while (main._devState != DevState.Ready && main._devState != DevState.Error && DateTime.Now < until) Pump();
                     if (main._devState != DevState.Ready) failures.Add("Open fake iPod: state " + main._devState + " " + main._devError + " / banner: " + main._banner.Headline);
                     else if (!main._banner.Headline.StartsWith("iPod connected")) failures.Add("Banner after open says: " + main._banner.Headline);
+                    SelfTestStep("main.SetDevice(null); main._devState = D");
                     main.SetDevice(null); main._devState = DevState.Ejected; main.UpdateBanner(); Pump();
                     if (main._banner.Headline != "Ejected · safe to unplug") failures.Add("Banner after eject says: " + main._banner.Headline);
                 }
@@ -1384,6 +1394,7 @@ namespace ShuffleManager.UI
                 Check("SettingsForm", () => new SettingsForm(main._settings));
                 Check("TagEditorForm", () => new TagEditorForm(new TrackInfo { Title = "Song", Artist = "Artist" }, "Edit song details", "From YouTube: test", "Save", "AAC 256 kbps"));
                 Check("TagEditorForm(empty)", () => new TagEditorForm(new TrackInfo(), "Edit song details", null, "Save"));
+                SelfTestStep("try { main.Close(); main.Dispose(); }");
                 try { main.Close(); main.Dispose(); } catch (Exception ex) { failures.Add("MainForm close: " + ex); }
             }
             return failures;

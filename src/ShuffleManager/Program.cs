@@ -88,8 +88,24 @@ namespace ShuffleManager
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // Never show a dialog in the self-test: record the error and keep going.
+            var stray = new List<string>();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => { lock (stray) stray.Add("Unhandled UI exception: " + e.Exception); };
+            MainForm.SelfTestStep = step =>
+            {
+                try { if (reportPath != null) File.AppendAllText(reportPath + ".steps", DateTime.Now.ToString("HH:mm:ss.fff") + " " + step + "\r\n"); } catch { }
+            };
+            // Watchdog: a modal dialog or a deadlock would otherwise hang CI.
+            var watchdog = new Thread(() =>
+            {
+                Thread.Sleep(90000);
+                try { if (reportPath != null) File.WriteAllText(reportPath, "UI self-test FAILED: hung for 90 s (see the .steps file for the last step reached)."); } catch { }
+                Environment.Exit(3);
+            }) { IsBackground = true };
+            watchdog.Start();
             List<string> failures;
-            try { failures = MainForm.RunUiSelfTest(); }
+            try { failures = MainForm.RunUiSelfTest(); lock (stray) failures.AddRange(stray); }
             catch (Exception ex) { failures = new List<string> { "Self-test: " + ex }; }
             var report = failures.Count == 0 ? "UI self-test passed." : "UI self-test FAILED:\r\n" + string.Join("\r\n\r\n", failures);
             try { if (reportPath != null) File.WriteAllText(reportPath, report); } catch { }
