@@ -18,6 +18,7 @@ jobs:
       - name: Build portable exe
         run: dotnet build src/ShuffleManager -c Release
       - name: UI self-test (opens every window off-screen)
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $p = Start-Process -FilePath src/ShuffleManager/bin/Release/net48/ShuffleManager.exe -ArgumentList '--selftest-ui', "$env:RUNNER_TEMP\ui-selftest.txt" -Wait -PassThru

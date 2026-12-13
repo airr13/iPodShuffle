@@ -30,6 +30,12 @@ namespace ShuffleManager.UI
         private string _groupMode = "Album";
         private string _groupFilter;
         private bool _opening;
+        private DevState _devState = DevState.None;
+        private string _devError, _readingRoot, _failedRoot, _volumeLabel;
+        private (int done, int total) _readProgress;
+        private volatile bool _saving;
+        private bool _usbCheckRunning;
+        private DeviceBanner _banner;
         private ArtistSearchForm _artistForm;
 
         // ---- controls ----
@@ -69,7 +75,7 @@ namespace ShuffleManager.UI
 
             _jobs.Changed += () => _jobsChanged = true;
             _jobs.Drained += OnJobsDrained;
-            _uiTimer.Tick += (s, e) => { if (_jobsChanged) { _jobsChanged = false; RefreshActivity(); } };
+            _uiTimer.Tick += (s, e) => { if (_jobsChanged) { _jobsChanged = false; RefreshActivity(); UpdateBanner(); } };
             _uiTimer.Start();
             if (!_selfTest)
             {
@@ -273,9 +279,13 @@ namespace ShuffleManager.UI
                 c.DragDrop += OnDragDrop;
             }
 
+            _banner = new DeviceBanner { Dock = DockStyle.Top };
+            _banner.ActionClicked += OnBannerAction;
+
             Controls.Add(center);
             Controls.Add(right);
             Controls.Add(left);
+            Controls.Add(_banner);
             Controls.Add(header);
             Controls.Add(statusBar);
             ResumeLayout(true);
@@ -371,9 +381,11 @@ namespace ShuffleManager.UI
             if (_opening) return;
             if (_device != null)
             {
-                if (Directory.Exists(_device.ControlPath)) return;
+                if (Directory.Exists(_device.ControlPath)) { UpdateBanner(); return; }
+                bool wasBusy = IsDeviceBusy();
                 SetDevice(null);
-                SetStatus("The iPod was disconnected.");
+                _devState = DevState.None;
+                SetStatus(wasBusy ? "The iPod was unplugged while it was busy. Plug it back in; the app will check its song list." : "The iPod was unplugged.");
             }
             string root = null;
             try
@@ -386,15 +398,129 @@ namespace ShuffleManager.UI
                 }
             }
             catch { }
-            if (root != null) OpenDevice(root);
+            if (root == null) _failedRoot = null; // the failed drive went away: try again next time it appears
+            if (root != null && !string.Equals(root, _failedRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                OpenDevice(root);
+                return;
+            }
+            if (root == null) CheckUsbOnly();
+            UpdateBanner();
+        }
+
+        /// <summary>No drive yet: is an iPod shuffle on USB anyway (still mounting, or not mounting)?</summary>
+        private async void CheckUsbOnly()
+        {
+            if (_usbCheckRunning || _device != null) return;
+            _usbCheckRunning = true;
+            try
+            {
+                var pids = await Task.Run(() => UsbInfo.AppleProductIds());
+                bool shuffle = pids.Any(p => ShuffleModels.GenerationFromUsbPid(p) > 0);
+                if (_device != null || _opening) return;
+                if (_devState == DevState.Ejected && shuffle) return; // still plugged in after eject: keep saying it's safe
+                if (_devState == DevState.Error && _failedRoot != null) return;
+                _devState = shuffle ? DevState.UsbOnly : DevState.None;
+                UpdateBanner();
+            }
+            finally { _usbCheckRunning = false; }
+        }
+
+        private bool IsDeviceBusy() =>
+            _saving || _jobs.Snapshot().Any(j => j.TouchesDevice && (j.State == JobState.Waiting || j.State == JobState.Running));
+
+        private void UpdateBanner()
+        {
+            if (_banner == null) return;
+            if (_device != null && _lib != null && !_opening) _devState = IsDeviceBusy() ? DevState.Busy : DevState.Ready;
+            if ((_device == null || _lib == null) && (_devState == DevState.Ready || _devState == DevState.Busy)) _devState = DevState.None;
+            string drive = _device != null ? DriveText(_device.Root) : null;
+            switch (_devState)
+            {
+                case DevState.Reading:
+                    _banner.Set(BannerKind.Info, "Reading your iPod…",
+                        "Found an iPod at " + DriveText(_readingRoot) + (_readProgress.total > 0 ? ". Reading song " + _readProgress.done + " of " + _readProgress.total + "." : ". Reading its song list."), null);
+                    break;
+                case DevState.Ready:
+                case DevState.Busy:
+                {
+                    long free = 0, total = 0;
+                    try { free = _device.FreeBytes; total = _device.TotalBytes; } catch { }
+                    var detail = _deviceName + "  ·  " + drive + "  ·  " + _lib.Songs.Count + " songs  ·  " + Format.Size(free) + " free of " + Format.Size(total);
+                    if (_devState == DevState.Busy)
+                    {
+                        int n = _jobs.Snapshot().Count(j => j.TouchesDevice && (j.State == JobState.Waiting || j.State == JobState.Running));
+                        _banner.Set(BannerKind.Busy, "iPod connected · busy, don't unplug",
+                            (n > 0 ? n + (n == 1 ? " task is" : " tasks are") + " changing the iPod" : "Saving the song list") + ".   " + detail, null);
+                    }
+                    else
+                        _banner.Set(BannerKind.Good, "iPod connected · ready", detail + "  ·  Eject before unplugging", "Eject safely");
+                    break;
+                }
+                case DevState.UsbOnly:
+                    _banner.Set(BannerKind.Busy, "iPod found on USB, waiting for its drive",
+                        "Windows sees an iPod shuffle but hasn't given it a drive letter yet. If this lasts more than 30 seconds, unplug it, switch it off for 10 seconds, and plug it back in.", "Help");
+                    break;
+                case DevState.Error:
+                    _banner.Set(BannerKind.Bad, "iPod found, but it couldn't be read",
+                        "Drive " + DriveText(_failedRoot) + ": " + _devError, "Try again");
+                    break;
+                case DevState.Ejected:
+                    _banner.Set(BannerKind.Good, "Ejected · safe to unplug", "You can unplug your iPod shuffle now. Plug it in again any time; it's detected automatically.", null);
+                    break;
+                default:
+                    _banner.Set(BannerKind.Idle, "No iPod connected", "Plug in your iPod shuffle with its USB cable. It's detected automatically within a few seconds.", null);
+                    break;
+            }
+            var title = "Shuffle Manager";
+            if (_devState == DevState.Ready || _devState == DevState.Busy) title += " - " + _deviceName + " (" + drive + ")";
+            if (Text != title) Text = title;
+            _conn.Text = _devState == DevState.Ready ? "● iPod connected" : _devState == DevState.Busy ? "● iPod busy" : _devState == DevState.Reading ? "● Reading iPod" :
+                _devState == DevState.Error ? "● iPod error" : _devState == DevState.UsbOnly ? "● Waiting for iPod drive" : "● No iPod";
+            _conn.ForeColor = _devState == DevState.Ready ? Theme.Good : _devState == DevState.Error ? Theme.Bad : _devState == DevState.Busy || _devState == DevState.UsbOnly ? Theme.Warn : Theme.Muted;
+        }
+
+        private string DriveText(string root)
+        {
+            if (string.IsNullOrEmpty(root)) return "?";
+            var letter = root.TrimEnd('\\');
+            var label = _volumeLabel;
+            if (_device == null || !string.Equals(_device.Root, root, StringComparison.OrdinalIgnoreCase))
+                try { label = new DriveInfo(root).VolumeLabel; } catch { label = null; }
+            return string.IsNullOrWhiteSpace(label) ? letter : "\"" + label + "\" (" + letter + ")";
+        }
+
+        private void OnBannerAction()
+        {
+            switch (_devState)
+            {
+                case DevState.Ready: EjectDevice(); break;
+                case DevState.Error:
+                    var root = _failedRoot;
+                    _failedRoot = null;
+                    if (root != null) OpenDevice(root); else ScanForDevice();
+                    break;
+                case DevState.UsbOnly:
+                    MessageBox.Show(this,
+                        "Windows can see the iPod on USB but hasn't mounted it as a drive.\n\n" +
+                        "1. Unplug the iPod.\n2. Slide its switch to off (no green showing) and wait 10 seconds.\n3. Switch it back on and plug it in again, straight into the PC (not a hub).\n\n" +
+                        "If it still doesn't appear, let it charge for 15 minutes first, then try again.",
+                        "iPod not mounting", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    break;
+            }
         }
 
         private async void OpenDevice(string root)
         {
             _opening = true;
+            _devState = DevState.Reading;
+            _readingRoot = root;
+            _readProgress = (0, 0);
+            UpdateBanner();
             try
             {
                 var device = new IpodDevice(root);
+                try { _volumeLabel = new DriveInfo(root).VolumeLabel; } catch { _volumeLabel = null; }
                 var dbFormat = device.DetectFormat();
                 int gen = 0;
                 var pids = await Task.Run(() => UsbInfo.AppleProductIds());
@@ -406,7 +532,12 @@ namespace ShuffleManager.UI
                 {
                     using (var dlg = new GenerationForm())
                     {
-                        if (dlg.ShowDialog(this) != DialogResult.OK) { SetStatus("iPod found, but no generation was chosen."); return; }
+                        if (dlg.ShowDialog(this) != DialogResult.OK)
+                        {
+                            SetStatus("iPod found, but no generation was chosen.");
+                            _devState = DevState.Error; _failedRoot = root; _devError = "no generation was chosen. Press Try again to pick one.";
+                            return;
+                        }
                         format = dlg.Format;
                     }
                 }
@@ -422,7 +553,12 @@ namespace ShuffleManager.UI
                 _deviceName = gen > 0 ? ShuffleModels.GenerationName(gen) : ShuffleModels.FormatName(format);
                 SetStatus("Reading the songs on your iPod…");
                 _progress.Visible = true;
-                var progress = new Progress<(int done, int total)>(p => { _progress.Maximum = Math.Max(1, p.total); _progress.Value = Math.Min(p.done, _progress.Maximum); });
+                var progress = new Progress<(int done, int total)>(p =>
+                {
+                    _progress.Maximum = Math.Max(1, p.total); _progress.Value = Math.Min(p.done, _progress.Maximum);
+                    _readProgress = p;
+                    if (p.done % 10 == 0 || p.done == p.total) UpdateBanner();
+                });
                 var lib = await Task.Run(() =>
                 {
                     var l = DeviceLibrary.Open(device, format, progress);
@@ -438,6 +574,8 @@ namespace ShuffleManager.UI
                 });
                 _device = device;
                 _lib = lib;
+                _failedRoot = null;
+                _devState = DevState.Ready;
                 SetDevice(device);
                 int missing = lib.Songs.Count(s => s.Missing);
                 SetStatus(lib.Songs.Count + " songs on the iPod." + (missing > 0 ? " " + missing + " song files are missing; use More ▸ Rebuild to tidy up." : ""));
@@ -445,12 +583,17 @@ namespace ShuffleManager.UI
             catch (Exception ex)
             {
                 SetStatus("Couldn't open the iPod: " + ex.Message);
-                MessageBox.Show(this, "Couldn't open the iPod.\n\n" + ex.Message + "\n\nYou can use More ▸ Restore backup if the database was damaged.", "Shuffle Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _devState = DevState.Error;
+                _devError = ex.Message;
+                _failedRoot = root; // don't retry every few seconds; the banner has "Try again"
+                if (!_selfTest) MessageBox.Show(this, "Couldn't open the iPod.\n\n" + ex.Message + "\n\nYou can use More ▸ Restore backup if the database was damaged.", "Shuffle Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
                 _opening = false;
                 _progress.Visible = false;
+                if (_devState == DevState.Reading) _devState = _device != null ? DevState.Ready : DevState.None;
+                UpdateBanner();
             }
         }
 
@@ -477,6 +620,7 @@ namespace ShuffleManager.UI
             _emptyHint.Visible = !on;
             _groups.Enabled = on;
             RefreshAll();
+            UpdateBanner();
         }
 
         private void RefreshAll()
@@ -833,7 +977,10 @@ namespace ShuffleManager.UI
                 var lib = _lib;
                 if (lib != null && lib.Dirty)
                 {
-                    lock (_libLock) lib.Save();
+                    _saving = true;
+                    _jobsChanged = true;
+                    try { lock (_libLock) lib.Save(); }
+                    finally { _saving = false; _jobsChanged = true; }
                     message = "Saved. The iPod's song list is up to date (" + lib.Songs.Count + " songs).";
                 }
             }
@@ -932,6 +1079,8 @@ namespace ShuffleManager.UI
             if (err == null)
             {
                 SetDevice(null);
+                _devState = DevState.Ejected;
+                UpdateBanner();
                 SetStatus("It's now safe to unplug your iPod.");
             }
             else
@@ -1194,6 +1343,34 @@ namespace ShuffleManager.UI
                 main.WindowState = FormWindowState.Normal; Pump();
             }
             catch (Exception ex) { failures.Add("MainForm: " + ex); }
+
+            // Status banner: every state, then a real open of a fake iPod folder.
+            if (main != null)
+            {
+                string fake = Path.Combine(Path.GetTempPath(), "ShuffleManager-selftest-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    foreach (DevState st in Enum.GetValues(typeof(DevState)))
+                    {
+                        main._devState = st; main._failedRoot = "C:\\"; main._readingRoot = "C:\\"; main._devError = "test";
+                        main.UpdateBanner(); Pump();
+                        if (st != DevState.Ready && st != DevState.Busy && main._devState != st) failures.Add("Banner: state " + st + " changed to " + main._devState);
+                    }
+                    main._devState = DevState.None; main._failedRoot = null;
+                    Directory.CreateDirectory(Path.Combine(fake, "iPod_Control", "iTunes"));
+                    Directory.CreateDirectory(Path.Combine(fake, "iPod_Control", "Music", "F00"));
+                    File.WriteAllBytes(Path.Combine(fake, "iPod_Control", "iTunes", "iTunesSD"), new ShuffleDatabase { Format = DbFormat.Gen34 }.Serialize());
+                    main.OpenDevice(fake + "\\");
+                    var until = DateTime.Now.AddSeconds(15);
+                    while (main._devState != DevState.Ready && main._devState != DevState.Error && DateTime.Now < until) Pump();
+                    if (main._devState != DevState.Ready) failures.Add("Open fake iPod: state " + main._devState + " " + main._devError + " / banner: " + main._banner.Headline);
+                    else if (!main._banner.Headline.StartsWith("iPod connected")) failures.Add("Banner after open says: " + main._banner.Headline);
+                    main.SetDevice(null); main._devState = DevState.Ejected; main.UpdateBanner(); Pump();
+                    if (main._banner.Headline != "Ejected · safe to unplug") failures.Add("Banner after eject says: " + main._banner.Headline);
+                }
+                catch (Exception ex) { failures.Add("Banner: " + ex); }
+                finally { try { Directory.Delete(fake, true); } catch { } }
+            }
 
             if (main != null)
             {
